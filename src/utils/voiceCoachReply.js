@@ -1,4 +1,5 @@
 import { isClarification } from './tutorTurn.js';
+import { normalizeAnswer } from './answer.js';
 
 export function isVoicePracticeTurn(text) {
   const line = String(text || '').trim();
@@ -33,4 +34,12 @@ export function firstSpokenSentence(output) {
     return parseVoiceCoachReply(candidate, 'english')?.text || null;
   }
   return null;
+}
+
+export function repeatsVoiceQuestion(reply, messages) {
+  const latest = messages.at(-1)?.content || '';
+  if (isClarification(latest) || /\b(?:repeat|say (?:it|that) again)\b/i.test(latest)) return false;
+  const questions = text => (text?.match(/[^.!?\n]+\?/g) || []).map(normalizeAnswer);
+  const old = new Set(messages.filter(message => message.role === 'assistant').flatMap(message => questions(message.content)));
+  return questions(reply).some(question => question.split(' ').length >= 3 && old.has(question));
 }

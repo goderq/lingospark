@@ -1,9 +1,9 @@
-import { doctorOpeningClarification, firstSpokenSentence, parseVoiceCoachReply } from '../utils/voiceCoachReply';
+import { doctorOpeningClarification, firstSpokenSentence, parseVoiceCoachReply, repeatsVoiceQuestion } from '../utils/voiceCoachReply';
 import { notifyModelReady } from './learningNotifications';
 import { withNativeResource, registerResource, releaseNativeResource } from './nativeResources';
 import { budgetMessages, recentTranscript } from '../utils/contextBudget';
 import { now, recordTiming } from '../utils/performance';
-import { continuityGuidance, dialogueGuidance, earlierLearnerFacts } from '../utils/conversationCoach';
+import { continuityGuidance, dialogueGuidance, earlierLearnerFacts, voiceCallMemory } from '../utils/conversationCoach';
 import { assertTutorReplyNotAborted, generateTutorReply, openingQuestionForGreeting, translateTutorOpening, tutorLanguageRule, tutorReplyLanguage, tutorTranslationSource, withoutTutorTranslations } from '../utils/tutorReply';
 import { AI_MODELS, isLightModel } from '../data/aiModels';
 import { modelCompletionOptions, modelSizeProblem } from '../utils/aiModelRuntime';
@@ -998,10 +998,12 @@ async function completeVoiceCoachMessageUnsafe({
   assertTutorReplyNotAborted(signal);
   const llama = await loadModelUnsafe(model);
   assertTutorReplyNotAborted(signal);
-  const history = messages
-    .filter((item) => item.role === "user" || item.role === "assistant")
-    .slice(-12)
-    .map(({ role, content }) => ({ role, content }));
+  const dialogue = messages.filter(item => (item.role === 'user' || item.role === 'assistant') && item.kind !== 'command');
+  const split = Math.max(0, dialogue.length - 8);
+  const recent = dialogue.slice(split);
+  const history = recent.map(({ role, content }) => ({ role, content }));
+  const memory = voiceCallMemory(dialogue.slice(0, split), recent);
+  const repeated = text => repeatsVoiceQuestion(text, dialogue);
   const spokenMode = deferCorrections ? 'english' : mode;
   const languageRule = spokenMode === "english"
     ? "Use English only."
@@ -1018,17 +1020,21 @@ async function completeVoiceCoachMessageUnsafe({
       : "Stay in character and respond to what the learner actually said. For a brief apology or clarification request, rephrase your last question without assuming an answer.",
     scenario.id === 'free' && openConversationTone,
     "Output dialogue only. No speaker labels, markdown or stage directions. Never ask for real personal or payment information.",
+    'Build on details already shared and ask a new question.',
+    memory, continuityGuidance(dialogue), dialogueGuidance(recent),
     languageRule, correctionRule, lengthRule,
   ].filter(Boolean).join("\n");
-  let draftText = '', first = null;
+  let draftText = '', first = null, checkedFirst = false;
   const stream = event => {
-    if (!onSentence || first || signal?.aborted || !event?.token) return;
+    if (!onSentence || checkedFirst || signal?.aborted || !event?.token) return;
     draftText += event.token;
-    first = firstSpokenSentence(draftText);
-    if (first) onSentence(first);
+    const sentence = firstSpokenSentence(draftText);
+    if (!sentence) return;
+    checkedFirst = true;
+    if (!repeated(sentence)) { first = sentence; onSentence(first); }
   };
   const generate = retry => completeWithGuard(llama, {
-    messages: [{ role: "system", content: retry ? system + "\nTry again. Return only an English reply in character. Leave out any Russian note." : system }, ...history],
+    messages: [{ role: "system", content: retry ? system + "\nTry again. Ask a different follow-up, or build on a detail the learner already shared. Use English only and leave out any Russian note." : system }, ...history],
     n_predict: responseLength === "short" ? 90 : 170,
     temperature: retry ? 0.25 : 0.58,
     top_k: 40,
@@ -1041,14 +1047,18 @@ async function completeVoiceCoachMessageUnsafe({
     const draft = await generate(false);
     assertTutorReplyNotAborted(signal);
     let result = parseVoiceCoachReply(draft?.text, spokenMode);
+    const repeatedDraft = result && repeated(result.text);
+    if (repeatedDraft) result = null;
     if (!result && first) result = { text: first };
     if (!result) {
       draftText = '';
+      checkedFirst = false;
       const retry = await generate(true);
       assertTutorReplyNotAborted(signal);
-      result = parseVoiceCoachReply(retry?.text, spokenMode) || (first && { text: first });
+      result = parseVoiceCoachReply(retry?.text, spokenMode);
+      if (!result || repeated(result.text)) result = first && { text: first };
     }
-    result ||= { text: "Could you say a little more, please?" };
+    result ||= { text: repeatedDraft ? 'Tell me a little more about what you just mentioned.' : 'Could you say a little more, please?' };
     onToken?.(result.text);
     return result;
   } finally { signal?.removeEventListener('abort', stop); }

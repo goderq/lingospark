@@ -301,6 +301,31 @@ async function main() {
     { role: 'user', kind: 'command', action: 'translate', content: roughVoice[0] },
   ] })).text, rudeTranslation);
   assert.match(nativeCalls.at(-1).messages[0].content, /Translate profanity and insults at the same strength/);
+  const filmQuestion = 'What kind of movies do you like?';
+  const longCall = [{ role: 'assistant', content: 'What should I call you?' }, { role: 'user', content: 'My name is Alex.' },
+    { role: 'assistant', content: filmQuestion }, { role: 'user', content: 'Mostly comedies.' },
+    { role: 'assistant', content: 'How do you get to work?' }, { role: 'user', content: 'I ride a bicycle.' },
+    ...Array.from({ length: 6 }, (_, i) => [{ role: 'assistant', content: `Tell me about another part of your day. Example ${i + 1}.` },
+      { role: 'user', content: `I read for ${i + 1} hours.` }]).flat(),
+    { role: 'assistant', content: 'What else would you like to discuss?' }, { role: 'user', content: 'Can we go back to films?' }];
+  const memoryReply = 'You mentioned comedies. What was the funniest one you watched recently?';
+  const earlyMemory = [];
+  const beforeMemory = nativeCalls.length;
+  outputs.push(`${filmQuestion} Let's get back to films.`, memoryReply);
+  assert.equal((await ai.completeVoiceCoachMessage({ ...free, messages: longCall, onSentence: text => earlyMemory.push(text) })).text, memoryReply);
+  for (const request of nativeCalls.slice(beforeMemory)) {
+    assert.match(request.messages[0].content, /Earlier learner answers .*What kind of movies do you like\?.*Mostly comedies\./);
+    assert.match(request.messages[0].content, /learner already gave their name: Alex/);
+    assert.ok(request.messages.length <= 9);
+    assert.ok(!request.messages.slice(1).some(message => message.content === 'Mostly comedies.'));
+  }
+  assert.deepEqual(earlyMemory, ['You mentioned comedies.']);
+  outputs.push(filmQuestion);
+  const repeatedOnRequest = [...longCall, { role: 'assistant', content: filmQuestion }, { role: 'user', content: 'Could you repeat that?' }];
+  assert.equal((await ai.completeVoiceCoachMessage({ ...free, messages: repeatedOnRequest })).text, filmQuestion);
+  outputs.push('What do you like to do in your free time?');
+  await ai.completeVoiceCoachMessage({ ...free, messages: [{ role: 'user', content: 'Let’s start a new chat.' }] });
+  assert.doesNotMatch(nativeCalls.at(-1).messages[0].content, /Earlier learner answers|Alex|comedies/);
   const { interviewContext, interviewProgress } = load(path.join(__dirname, '../src/utils/interview'));
   const interviewMessages = [{ role: 'user', id: 'candidate-1', content: 'I have experience in customer service.', interviewStepId: 'intro' }];
   const scenarioContext = interviewContext(interviewProgress([]), interviewProgress(interviewMessages));
