@@ -43,6 +43,8 @@ const timingLabels = {
   ai_context_recovery_ready: 'Продолжение от приложения',
   ai_translation_ready: 'Готовый перевод ИИ',
   ai_reply_failed: 'До ошибки ответа ИИ',
+  voice_turn_to_audio: 'Звонок · от конца реплики до голоса ИИ',
+  voice_transcribe: 'Звонок · распознавание Whisper',
   progress_serialize: 'Подготовка сохранения',
 };
 

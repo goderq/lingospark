@@ -15,10 +15,23 @@ const writes = [];
 const events = new Map();
 const animations = [];
 const speechCalls = [];
+const callRequests = [];
+const recognitionStarts = [];
+const voiceRecordings = [];
+let voiceLevel, voiceSpeechModel, speechStops = 0;
+const voiceRecognizer = {
+  requestPermissionsAsync: async () => ({ granted: true }), supportsOnDeviceRecognition: () => true,
+  start: options => recognitionStarts.push(options), stop() {}, abort: () => queueMicrotask(() => emit('recognition:end')),
+};
+const voiceRecognitionHook = (event, callback) => React.useEffect(() => {
+  const subscription = subscribe(`recognition:${event}`, callback);
+  return () => subscription.remove();
+}, [event, callback]);
 const tutorRequests = [];
 let lastAlert;
 const modelDownloads = [], openedLinks = [];
 const tutorApi = { loadModel: async () => {}, loadTutorSessions: async () => [], loadTutorMemory: async () => ({ completedMissions: [] }), loadTutorFeedback: async () => [], getDailyTutorMission: () => ({ id: 'test-mission', title: 'Обсуди свой день', description: 'Скрытые подробности миссии' }), getTutorMissionProgress: () => ({ current: 0, target: 2, completed: false }), saveTutorSession: async () => {}, stopGeneration: async () => {}, completeTutorMessage: args => new Promise((resolve, reject) => { args.onStatus?.('thinking'); tutorRequests.push({ args, resolve, reject }); }) };
+tutorApi.completeVoiceCoachMessage = args => new Promise(resolve => callRequests.push({ args, resolve }));
 let system = 'light', override = null, reduced = false;
 const emit = (name, value) => { for (const callback of events.get(name) || []) callback(value); };
 const subscribe = (name, callback) => { if (!events.has(name)) events.set(name, new Set()); events.get(name).add(callback); return { remove: () => events.get(name).delete(callback) }; };
@@ -204,9 +217,13 @@ function load(filename) {
   if (!verifyRealAccess && file.endsWith('/store/AuthContext.js')) return authApi;
   if (!verifyRealAccess && file.endsWith('/store/AccessContext.js')) return accessApi;
   if (file.endsWith('/services/localAi.js')) return tutorApi;
-  if (file.endsWith('/services/offlineSpeech.js')) return { getReadySpeechModel: async () => null, cancelSpeechRecording: async () => {}, resumeSpeechModelDownload: async () => {} };
-  if (/\/(?:VoiceCoachScreen|AICenterScreen|PronunciationLabScreen|SpeechModelsScreen|AIDirectorScreen)\.js$/.test(file)) return { default: () => null };
-  if (file.endsWith('/utils/speech.js')) return { speak(text, options) { speechCalls.push({ text, options }); }, stopSpeech() {} };
+  if (file.endsWith('/services/offlineSpeech.js')) return {
+    getReadySpeechModel: async () => voiceSpeechModel || null, cancelSpeechRecording: async () => { voiceLevel = null; }, resumeSpeechModelDownload: async () => {},
+    startSpeechRecording: callback => { voiceLevel = callback; }, stopSpeechRecording: async options => { voiceRecordings.push(options); voiceLevel = null; return { pcm16: new ArrayBuffer(8) }; },
+    transcribeSpeechData: async () => ({ result: 'Tell me about film festivals.' }),
+  };
+  if (/\/(?:AICenterScreen|PronunciationLabScreen|SpeechModelsScreen|AIDirectorScreen)\.js$/.test(file)) return { default: () => null };
+  if (file.endsWith('/utils/speech.js')) return { async speak(text, options) { speechCalls.push({ text, options }); return true; }, async stopSpeech() { speechStops++; } };
   if (cache.has(file)) return cache.get(file).exports;
   const module = { exports: {} }; cache.set(file, module);
   if (file.endsWith('.json')) { module.exports = JSON.parse(fs.readFileSync(file, 'utf8')); return module.exports; }
@@ -220,10 +237,11 @@ function load(filename) {
     if (name === 'expo-linear-gradient') return { LinearGradient: host('Gradient') };
     if (name === 'expo-status-bar') return { StatusBar: host('StatusBar') };
     if (name === 'expo-haptics') return { notificationAsync() {}, NotificationFeedbackType: {} };
-    if (name === 'expo-speech-recognition') return { useSpeechRecognitionEvent() {}, ExpoSpeechRecognitionModule: {} };
+    if (name === 'expo-speech-recognition') return { useSpeechRecognitionEvent: voiceRecognitionHook, ExpoSpeechRecognitionModule: voiceRecognizer };
     if (name === 'expo-clipboard') return { setStringAsync: async () => {} };
     if (name === 'expo-notifications') return notificationApi;
-    if (name === 'expo-document-picker' || name === 'expo-sharing' || name === 'expo-audio') return {};
+    if (name === 'expo-audio') return { requestRecordingPermissionsAsync: async () => ({ granted: true }) };
+    if (name === 'expo-document-picker' || name === 'expo-sharing') return {};
     if (name === 'expo-file-system/legacy') return { documentDirectory: '/documents/' };
     return require(name);
   };
@@ -644,6 +662,68 @@ async function main() {
   assert.equal(chatInput().props.value, 'My name is Anna', 'draft survives leaving the chat tab');
   assert.equal(tree.root.findByType('FlatList').props.data[0].content, coursePractice.opening, 'restored draft stays in its original conversation');
   await act(async () => tree.unmount());
+  const VoiceCoach = load('src/screens/VoiceCoachScreen.js').default;
+  const showCall = async () => {
+    await act(async () => { tree = Renderer.create(React.createElement(theme.ThemeProvider, null,
+      React.createElement(VoiceCoach, { model: { id: 'light', title: 'Лёгкий' } }))); await flush(); });
+  };
+  const audio = () => speechCalls.at(-1);
+  const spokenResult = (transcript, isFinal) => emit('recognition:result', { isFinal, results: [{ transcript }] });
+  await showCall();
+  await act(async () => { await namedButton('Начать разговор').props.onPress(); await flush(); });
+  assert.match(audio().text, /What would you like to talk about/);
+  assert.equal(recognitionStarts.at(-1).iosCategory.mode, 'voiceChat');
+  assert.equal(recognitionStarts.at(-1).requiresOnDeviceRecognition, true);
+  assert.equal(recognitionStarts.at(-1).iosVoiceProcessingEnabled, true);
+  assert.equal(recognitionStarts.at(-1).continuous, true);
+  await act(async () => audio().options.onStart());
+  const stopsBeforeEcho = speechStops;
+  await act(async () => spokenResult('What would you like to talk about today?', false));
+  assert.equal(speechStops, stopsBeforeEcho);
+  await act(async () => spokenResult('Let me change the subject', false));
+  assert.ok(speechStops > stopsBeforeEcho);
+  await act(async () => { spokenResult('Let me change the subject to movies', true); emit('recognition:end'); await flush(); });
+  const callRequest = callRequests.at(-1);
+  assert.equal(callRequest.args.scenario.id, 'free');
+  assert.equal(callRequest.args.deferCorrections, true);
+  assert.equal(callRequest.args.messages.at(-1).content, 'Let me change the subject to movies');
+  await act(async () => callRequest.args.onSentence('I love talking about movies.'));
+  assert.equal(audio().text, 'I love talking about movies.');
+  await act(async () => { audio().options.onStart(); callRequest.resolve({ text: 'I love talking about movies. What did you watch last?' }); await flush(); });
+  await act(async () => audio().options.onDone());
+  assert.equal(audio().text, 'What did you watch last?');
+  await act(async () => { audio().options.onStart(); audio().options.onDone(); await new Promise(resolve => setTimeout(resolve, 220)); });
+  assert.equal(recognitionStarts.at(-1).continuous, false);
+  await act(async () => { spokenResult('I watched a comedy.', true); emit('recognition:end'); await flush(); });
+  assert.equal(chatButton('Перебить').props.disabled, false);
+  const secondCall = callRequests.at(-1);
+  await act(async () => { chatButton('Перебить').props.onPress(); await flush(); });
+  assert.equal(secondCall.args.signal.aborted, true);
+  await act(async () => { emit('appstate', 'background'); await flush(); });
+  assert.ok(chatButton('Продолжить разговор'));
+  await act(async () => tree.unmount());
+
+  voiceSpeechModel = { id: 'speech-light', title: 'Whisper Tiny' };
+  await showCall();
+  await act(async () => namedButton('Whisper').props.onPress());
+  const nativeStartsBeforeWhisper = recognitionStarts.length;
+  await act(async () => { await namedButton('Начать разговор').props.onPress(); await flush(); });
+  assert.equal(recognitionStarts.length, nativeStartsBeforeWhisper);
+  await act(async () => { audio().options.onStart(); audio().options.onDone(); await new Promise(resolve => setTimeout(resolve, 220)); });
+  assert.equal(typeof voiceLevel, 'function');
+  await act(async () => {
+    const level = voiceLevel;
+    for (let i = 0; i < 5; i++) level(0.18, 100);
+    for (let i = 0; i < 10; i++) level(0.01, 100);
+    await flush();
+  });
+  assert.deepEqual(voiceRecordings.at(-1), { saveAudio: false });
+  assert.equal(callRequests.at(-1).args.messages.at(-1).content, 'Tell me about film festivals.');
+  await act(async () => { await namedButton('Завершить').props.onPress(); await flush(); });
+  assert.ok(namedButton('Новый разговор'));
+  assert.equal(callRequests.at(-1).args.signal.aborted, true);
+  await act(async () => tree.unmount());
+  voiceSpeechModel = null;
   const Practice = load('src/screens/PracticeScreen.js').default;
   const savedExercise = { id: 'draft-question', type: 'translate', prompt: 'A saved exercise', answer: 'Hello' };
   progress.practiceDrafts = { 'common-practice': { version: 1, id: 'saved-attempt', mode: 'learn', deck: [savedExercise], index: 0, input: 'Hel', built: [], checked: false, responses: [], seed: 1 } };

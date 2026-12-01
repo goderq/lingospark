@@ -152,12 +152,20 @@ async function loadSpeechModelUnsafe(model, onProgress) {
 }
 async function unloadSpeechModelUnsafe() { if (!context) return; try { await releaseAllWhisper(); } finally { context = null; contextModelId = null; } }
 
-async function transcribeSpeechDataUnsafe(model, pcm16Data, onProgress) {
+async function transcribeSpeechDataUnsafe(model, pcm16Data, onProgress, signal) {
+  const assertActive = () => {
+    if (signal?.aborted) throw Object.assign(new Error('Распознавание остановлено'), { name: 'AbortError' });
+  };
+  assertActive();
   const whisper = await loadSpeechModelUnsafe(model, (value) => onProgress?.(Math.round(value * 15)));
+  assertActive();
   const { promise, stop } = whisper.transcribeData(pcm16Data, { language: "en", translate: false, maxThreads: 4, nProcessors: 1, tokenTimestamps: true, maxLen: 1, wordThold: 0.01, beamSize: model.id === "speech-light" ? 3 : 5, temperature: 0, temperatureInc: 0, onProgress: (value) => onProgress?.(15 + Math.round(value * 0.85)) });
   activeTranscriptionStop = stop;
+  const abort = () => { Promise.resolve().then(stop).catch(() => {}); };
+  signal?.addEventListener('abort', abort, { once: true });
   let result;
-  try { result = await promise; } finally { activeTranscriptionStop = null; }
+  try { result = await promise; assertActive(); }
+  finally { signal?.removeEventListener('abort', abort); activeTranscriptionStop = null; }
   const nonSpeech = /[\[(](?:motor running|background noise|noise|music|silence|blank audio|inaudible)[\])]/gi;
   return { ...result, result: String(result?.result || "").replace(nonSpeech, " ").replace(/\s+/g, " ").trim() };
 }
@@ -182,14 +190,14 @@ export function startSpeechRecording(onLevel) {
       const view = new DataView(chunk.buffer, chunk.byteOffset, chunk.byteLength);
       let energy = 0; const count = Math.floor(chunk.length / 2);
       for (let i = 0; i < count; i += 8) { const value = view.getInt16(i * 2, true) / 32768; energy += value * value; }
-      onLevel(Math.min(1, Math.sqrt(energy / Math.max(1, Math.ceil(count / 8))) * 4));
+      onLevel(Math.min(1, Math.sqrt(energy / Math.max(1, Math.ceil(count / 8))) * 4), count / 16);
     }
   });
   LiveAudioStream.start();
   activeRecording = { chunks, subscription, startedAt: Date.now() };
 }
 
-export async function stopSpeechRecording() {
+export async function stopSpeechRecording({ saveAudio = true } = {}) {
   if (!activeRecording) throw new Error("Запись не запущена");
   const recording = activeRecording; activeRecording = null;
   LiveAudioStream.stop();
@@ -214,8 +222,8 @@ export async function stopSpeechRecording() {
   if (firstFrame < 0 || lastFrame < firstFrame || peak < 0.004) throw new Error("Голос не услышан. Говорите ближе к микрофону и попробуйте ещё раз.");
   firstFrame = Math.max(0, firstFrame - 10); lastFrame = Math.min(frameLevels.length - 1, lastFrame + 10);
   const trimmed = evenPcm.slice(firstFrame * frameSamples * 2, Math.min(evenPcm.length, (lastFrame + 1) * frameSamples * 2));
-  const uri = `${FileSystem.cacheDirectory}lingospark-speech-${Date.now()}.wav`;
-  await FileSystem.writeAsStringAsync(uri, Base64.fromUint8Array(makeWav(trimmed)), { encoding: FileSystem.EncodingType.Base64 });
+  const uri = saveAudio ? `${FileSystem.cacheDirectory}lingospark-speech-${Date.now()}.wav` : null;
+  if (uri) await FileSystem.writeAsStringAsync(uri, Base64.fromUint8Array(makeWav(trimmed)), { encoding: FileSystem.EncodingType.Base64 });
   return { pcm16: trimmed.buffer, uri, durationMs: Math.round((trimmed.length / 2 / 16000) * 1000), peak };
 }
 
@@ -257,4 +265,4 @@ let activeTranscriptionStop = null;
 registerResource('stt', unloadSpeechModelUnsafe, () => activeTranscriptionStop?.());
 export const loadSpeechModel = (model, onProgress) => withNativeResource('stt', () => loadSpeechModelUnsafe(model, onProgress));
 export const unloadSpeechModel = () => releaseNativeResource('stt');
-export const transcribeSpeechData = (model, pcm16Data, onProgress) => withNativeResource('stt', () => transcribeSpeechDataUnsafe(model, pcm16Data, onProgress));
+export const transcribeSpeechData = (model, pcm16Data, onProgress, signal) => withNativeResource('stt', () => transcribeSpeechDataUnsafe(model, pcm16Data, onProgress, signal));

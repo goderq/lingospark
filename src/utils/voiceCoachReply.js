@@ -23,3 +23,14 @@ export function parseVoiceCoachReply(output, mode) {
     ...(mode !== 'english' && comment && /[а-яё]/i.test(comment) && comment.length <= 220 && !/\n/.test(comment) ? { comment } : {}),
   };
 }
+
+export function firstSpokenSentence(output) {
+  const text = output.trimStart();
+  for (const match of text.matchAll(/[.!?][”"']?(?=\s)/g)) {
+    const candidate = text.slice(0, match.index + match[0].length);
+    if (/\b(?:mr|ms|mrs|dr|st|prof|sr|jr|vs|e\.g|i\.e|[A-Z])\.$/i.test(candidate) || candidate.length < 12) continue;
+    if (/^\s*(?:assistant|lingo|doctor|receptionist|waiter|recruiter)\s*:/i.test(candidate)) return null;
+    return parseVoiceCoachReply(candidate, 'english')?.text || null;
+  }
+  return null;
+}

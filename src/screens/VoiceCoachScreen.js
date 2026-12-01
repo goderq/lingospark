@@ -9,35 +9,25 @@ import {
   View,
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
-import { requestRecordingPermissionsAsync } from "expo-audio";
-import {
-  ExpoSpeechRecognitionModule,
-  useSpeechRecognitionEvent,
-} from "expo-speech-recognition";
 import { colors , useTheme, createThemedStyles } from "../theme";
 import { ProgressBar } from "../components/UI";
 import { useProgress } from "../store/ProgressContext";
 import { balancedOptions } from "../utils/shuffle";
-import { speak, stopSpeech } from "../utils/speech";
 import { isVoicePracticeTurn } from "../utils/voiceCoachReply";
 import { tutorPracticeFromMessages } from "../utils/tutorPractice";
 import TutorErrorPractice from "../components/TutorErrorPractice";
-import {
-  analyzeTutorConversation,
-  completeVoiceCoachMessage,
-  loadModel,
-  saveTutorSession,
-  stopGeneration,
-} from "../services/localAi";
-import {
-  cancelSpeechRecording,
-  getReadySpeechModel,
-  startSpeechRecording,
-  stopSpeechRecording,
-  transcribeSpeechData,
-} from "../services/offlineSpeech";
+import { analyzeTutorConversation, loadModel, saveTutorSession } from "../services/localAi";
+import { getReadySpeechModel } from "../services/offlineSpeech";
+import useVoiceCall from "../components/useVoiceCall";
 
 const LEVELS = ["A1", "A2", "B1", "B2", "C1"];
+
+const FREE_TALK = {
+  id: "free", title: "Свободный разговор", emoji: "🎙️", role: "a friendly English-speaking conversation partner",
+  context: "This is an open conversation chosen by the learner.",
+  opening: "Hi! What would you like to talk about today?",
+  goals: [],
+};
 
 const SCENARIOS = [
   {
@@ -108,227 +98,67 @@ export default function VoiceCoachScreen({ model, onClose }) {
   useTheme();
   const { progress, addCustomWord, addConstructionReview } = useProgress();
   const [stage, setStage] = useState("setup");
-  const [scenario, setScenario] = useState(todayScenario());
+  const [scenario, setScenario] = useState(FREE_TALK);
   const [level, setLevel] = useState(progress.learnerLevel?.replace("+", "") || "A2");
   const [mode, setMode] = useState("guided");
   const [strictness, setStrictness] = useState("gentle");
   const [responseLength, setResponseLength] = useState("short");
   const [speechRate, setSpeechRate] = useState(0.86);
-  const [autoContinue, setAutoContinue] = useState(false);
-  const [showHint, setShowHint] = useState(true);
+  const [autoContinue, setAutoContinue] = useState(true);
+  const [preferWhisper, setPreferWhisper] = useState(false);
+  const [showHint, setShowHint] = useState(false);
   const [modelReady, setModelReady] = useState(false);
-  const [status, setStatus] = useState("loading");
-  const [messages, setMessages] = useState([]);
-  const [error, setError] = useState("");
+  const [setupError, setSetupError] = useState("");
   const [analysis, setAnalysis] = useState(null);
+  const [analysisError, setAnalysisError] = useState("");
+  const [analyzing, setAnalyzing] = useState(false);
   const [speechModel, setSpeechModel] = useState(null);
-  const processingRef = useRef(false);
-  const replyRequest = useRef(null);
-  const localSpeechRef = useRef(false);
-  const messagesRef = useRef([]);
+  const call = useVoiceCall();
+  const { status, messages, liveReply, error, engine } = call;
   const scrollRef = useRef(null);
+  const mounted = useRef(true);
+  const ending = useRef(false);
 
   useEffect(() => {
-    messagesRef.current = messages;
-  }, [messages]);
-
-  useEffect(() => {
-    let mounted = true;
-    loadModel(model)
-      .then(() => {
-        if (!mounted) return;
-        setModelReady(true);
-        setStatus("ready");
-      })
-      .catch((loadError) => mounted && setError(loadError?.message || "Не удалось запустить модель"));
-    return () => {
-      mounted = false;
-      replyRequest.current?.abort();
-      try {
-        ExpoSpeechRecognitionModule.abort();
-      } catch {}
-      stopGeneration().catch(() => {});
-      stopSpeech();
-      cancelSpeechRecording().catch(() => {});
-    };
+    mounted.current = true;
+    loadModel(model).then(() => { if (mounted.current) setModelReady(true); })
+      .catch(cause => { if (mounted.current) setSetupError(cause.message || "Не удалось запустить модель."); });
+    getReadySpeechModel().then(value => { if (mounted.current) setSpeechModel(value); }).catch(() => {});
+    return () => { mounted.current = false; };
   }, [model.id]);
 
-  useEffect(() => { getReadySpeechModel().then(setSpeechModel).catch(() => {}); }, []);
-
-  useSpeechRecognitionEvent("start", () => setStatus("listening"));
-  useSpeechRecognitionEvent("end", () => {
-    if (!processingRef.current && status === "listening") setStatus("ready");
-  });
-  useSpeechRecognitionEvent("result", (event) => {
-    const text = event.results?.[0]?.transcript?.trim() || "";
-    if (event.isFinal && text && !processingRef.current) processUserSpeech(text);
-  });
-  useSpeechRecognitionEvent("error", (event) => {
-    if (replyRequest.current || event.error === "aborted") return;
-    processingRef.current = false;
-    setStatus("ready");
-    setError(
-      event.error === "no-speech"
-        ? "Речь не услышана. Нажми на микрофон и попробуй ещё раз."
-        : event.error === "language-not-supported"
-          ? "На iPhone не загружено локальное распознавание English (US)."
-          : "Не удалось распознать речь. Проверь разрешение микрофона.",
-    );
-  });
-
-  const startListening = async () => {
-    if (!modelReady || processingRef.current) return;
-    setError("");
-    await stopSpeech();
-    if (speechModel) {
-      const permission = await requestRecordingPermissionsAsync();
-      if (!permission.granted) { setError("Разреши микрофон в настройках iPhone."); return; }
-      try { startSpeechRecording(); localSpeechRef.current = true; setStatus("listening"); }
-      catch (speechError) { setError(speechError?.message || "Не удалось начать запись."); }
-      return;
-    }
-    const permission = await ExpoSpeechRecognitionModule.requestPermissionsAsync();
-    if (!permission.granted) {
-      setError("Разреши микрофон и распознавание речи в настройках iPhone.");
-      return;
-    }
-    ExpoSpeechRecognitionModule.start({
-      lang: "en-US",
-      interimResults: true,
-      continuous: false,
-      maxAlternatives: 1,
-      requiresOnDeviceRecognition: true,
-      addsPunctuation: true,
-      iosTaskHint: "dictation",
-      iosCategory: {
-        category: "playAndRecord",
-        categoryOptions: ["defaultToSpeaker", "allowBluetooth"],
-        mode: "measurement",
-      },
-      iosVoiceProcessingEnabled: true,
-    });
-  };
-
-  const stopListening = async () => {
-    if (!localSpeechRef.current) { ExpoSpeechRecognitionModule.stop(); return; }
-    setStatus("transcribing");
-    try {
-      const recording = await stopSpeechRecording();
-      localSpeechRef.current = false;
-      const result = await transcribeSpeechData(speechModel, recording.pcm16);
-      const text = String(result?.result || "").trim();
-      if (!text) { setStatus("ready"); setError("Речь не распознана. Попробуй произнести фразу чуть громче."); return; }
-      await processUserSpeech(text);
-    } catch (speechError) {
-      localSpeechRef.current = false;
-      setStatus("ready");
-      setError(speechError?.message || "Не удалось распознать речь.");
-    }
-  };
-
-  const processUserSpeech = async (text) => {
-    if (processingRef.current) return;
-    const request = new AbortController();
-    replyRequest.current = request;
-    processingRef.current = true;
-    ExpoSpeechRecognitionModule.stop();
-    setStatus("thinking");
-    const userMessage = { id: `voice-user-${Date.now()}`, role: "user", content: text };
-    const next = [...messagesRef.current, userMessage];
-    setMessages(next);
-    try {
-      const response = await completeVoiceCoachMessage({
-        model,
-        level,
-        scenario,
-        mode,
-        strictness,
-        responseLength,
-        messages: next,
-        signal: request.signal,
-      });
-      if (request.signal.aborted) return;
-      const reply = response.text;
-      const assistant = { id: `voice-ai-${Date.now()}`, role: "assistant", content: reply, comment: response.comment };
-      const completed = [...next, assistant];
-      setMessages(completed);
-      messagesRef.current = completed;
-      setStatus("speaking");
-      speak(reply, {
-        language: "en-US",
-        rate: speechRate,
-        onDone: () => {
-          setStatus("ready");
-          if (autoContinue) setTimeout(startListening, 450);
-        },
-        onStopped: () => setStatus("ready"),
-        onError: () => setStatus("ready"),
-      });
-    } catch (replyError) {
-      if (request.signal.aborted) return;
-      setStatus("ready");
-      setError(replyError?.message || "Не удалось получить голосовой ответ");
-    } finally {
-      if (replyRequest.current === request) {
-        replyRequest.current = null;
-        processingRef.current = false;
-      }
-    }
-  };
-
-  const startSession = () => {
-    if (!modelReady) return;
-    const opening = { id: `voice-opening-${Date.now()}`, role: "assistant", content: scenario.opening };
-    setMessages([opening]);
-    messagesRef.current = [opening];
-    setStage("session");
-    setStatus("speaking");
-    speak(scenario.opening, {
-      language: "en-US",
-      rate: speechRate,
-      onDone: () => setStatus("ready"),
-      onError: () => setStatus("ready"),
-    });
+  const startSession = async () => {
+    if (!modelReady || ending.current) return;
+    const started = await call.start({ model, level, scenario, mode, strictness, responseLength, speechRate, autoContinue }, speechModel, preferWhisper);
+    if (started && mounted.current) setStage("session");
   };
 
   const finishSession = async () => {
-    if (messages.filter((item) => item.role === "user").length < 2) {
-      setError("Скажи хотя бы две фразы, чтобы получить полезную оценку.");
-      return;
-    }
-    try {
-      ExpoSpeechRecognitionModule.abort();
-    } catch {}
-    if (replyRequest.current) {
-      replyRequest.current.abort();
-      await stopGeneration();
-    }
-    await stopSpeech();
+    if (ending.current) return;
+    ending.current = true;
+    const transcript = await call.end();
+    if (!mounted.current) return;
+    const turns = transcript.filter(item => item.role === "user").length;
     setStage("result");
-    setStatus("analyzing");
+    setAnalysis(null);
+    setAnalysisError(turns < 2 ? "Разговор завершён. Для разбора нужно хотя бы две реплики." : "");
+    setAnalyzing(turns >= 2);
+    let result = null;
     try {
-      const result = await analyzeTutorConversation({
-        model,
-        level,
-        topic: `Голосовой сценарий: ${scenario.title}`,
-        messages,
-      });
-      setAnalysis(result);
-      setStatus("ready");
-      await saveTutorSession({
-        id: `voice-${scenario.id}-${Date.now()}`,
-        modelId: model.id,
-        modelTitle: model.shortTitle || model.title,
-        level,
-        topic: `Голосовой тренер · ${scenario.title}`,
-        title: `${scenario.emoji} ${scenario.title}`,
-        messages,
-        analysis: result,
-        createdAt: Date.now(),
-      });
-    } catch (analysisError) {
-      setError(analysisError?.message || "Не удалось составить итог разговора");
-      setStatus("ready");
+      if (turns >= 2) {
+        result = await analyzeTutorConversation({ model, level, topic: `Голосовой разговор · ${scenario.title}`, messages: transcript });
+        if (mounted.current) setAnalysis(result);
+      }
+    } catch (cause) {
+      if (mounted.current) setAnalysisError(cause.message || "Не удалось составить разбор разговора.");
+    } finally {
+      if (turns > 0) await saveTutorSession({
+        id: `voice-${scenario.id}-${Date.now()}`, modelId: model.id, modelTitle: model.shortTitle || model.title, level,
+        topic: `Голосовой разговор · ${scenario.title}`, title: `${scenario.emoji} ${scenario.title}`,
+        messages: transcript, ...(result && { analysis: result }), createdAt: Date.now(),
+      }).catch(() => { if (mounted.current) setAnalysisError("Не удалось сохранить разговор в истории."); });
+      ending.current = false;
+      if (mounted.current) setAnalyzing(false);
     }
   };
 
@@ -351,6 +181,11 @@ export default function VoiceCoachScreen({ model, onClose }) {
         setSpeechRate={setSpeechRate}
         autoContinue={autoContinue}
         setAutoContinue={setAutoContinue}
+        speechModel={speechModel}
+        preferWhisper={preferWhisper}
+        setPreferWhisper={setPreferWhisper}
+        starting={status === "starting"}
+        error={setupError || error}
         onStart={startSession}
         onClose={onClose}
       />
@@ -364,12 +199,13 @@ export default function VoiceCoachScreen({ model, onClose }) {
         analysis={analysis}
         focus={tutorPracticeFromMessages(messages)}
         onSavePractice={addConstructionReview}
-        analyzing={status === "analyzing"}
+        analyzing={analyzing}
+        error={analysisError}
+        messages={messages}
         progress={progress}
         onAddWord={addCustomWord}
         onRetry={() => {
           setAnalysis(null);
-          setMessages([]);
           setStage("setup");
         }}
         onClose={onClose}
@@ -381,13 +217,16 @@ export default function VoiceCoachScreen({ model, onClose }) {
   const goalIndex = Math.min(userTurns, scenario.goals.length);
   const statusLabel = {
     loading: "Запускаю модель…",
-    ready: "Нажми и говори",
-    listening: "Слушаю — закончи фразу",
+    ready: "Нажми на микрофон, чтобы говорить",
+    paused: "Разговор на паузе",
+    listening: autoContinue ? "Слушаю…" : "Слушаю · нажми, когда закончишь",
     transcribing: `Whisper распознаёт${speechModel ? ` · ${speechModel.title}` : ""}…`,
     thinking: "Lingo думает на iPhone…",
     speaking: "Lingo отвечает",
   }[status];
 
+  const busyReply = status === "thinking" || status === "speaking";
+  const micLabel = busyReply ? "Перебить" : status === "listening" ? "Закончить реплику" : status === "paused" ? "Продолжить разговор" : "Включить микрофон";
   return (
     <View style={s.container}>
       <View style={s.sessionHeader}>
@@ -396,14 +235,14 @@ export default function VoiceCoachScreen({ model, onClose }) {
         </Pressable>
         <View style={{ flex: 1 }}>
           <Text style={s.sessionTitle}>{scenario.emoji} {scenario.title}</Text>
-          <Text style={s.sessionMeta}>{level} · {mode === "english" ? "только English" : "с объяснениями"}</Text>
+          <Text style={s.sessionMeta}>{level} · {engine === "whisper" ? "Whisper" : "Распознавание iPhone"} · офлайн</Text>
         </View>
-        <Pressable onPress={finishSession} style={s.finishButton}>
+        <Pressable accessibilityRole="button" onPress={finishSession} style={s.finishButton}>
           <Text style={s.finishText}>Завершить</Text>
         </Pressable>
       </View>
 
-      <View style={s.goalBlock}>
+      {scenario.goals.length > 0 && <View style={s.goalBlock}>
         <View style={s.goalTop}>
           <Text style={s.goalLabel}>ЦЕЛИ СЦЕНАРИЯ</Text>
           <Text style={s.goalCount}>{goalIndex}/{scenario.goals.length}</Text>
@@ -417,31 +256,32 @@ export default function VoiceCoachScreen({ model, onClose }) {
             </View>
           ))}
         </ScrollView>
-      </View>
+      </View>}
 
       <ScrollView
         ref={scrollRef}
         style={s.dialogue}
         contentContainerStyle={s.dialogueContent}
-        onContentSizeChange={() => scrollRef.current?.scrollToEnd({ animated: true })}
+        onContentSizeChange={() => scrollRef.current?.scrollToEnd?.({ animated: true })}
       >
         {messages.slice(-6).map((message) => (
           <View key={message.id} style={[s.subtitleBubble, message.role === "user" ? s.userSubtitle : s.aiSubtitle]}>
             <Text style={s.subtitleSpeaker}>{message.role === "user" ? "YOU" : "LINGO"}</Text>
             <Text style={s.subtitleText}>{message.content}</Text>
             {!!message.comment && <Text style={s.hintText}>{message.comment}</Text>}
-            {message.role === "assistant" ? (
-              <Pressable onPress={() => speak(message.content, { language: "en-US", rate: speechRate })} style={s.replay}>
-                <Ionicons name="volume-medium" size={17} color={colors.purple} />
-                <Text style={s.replayText}>Повторить</Text>
-              </Pressable>
-            ) : null}
+            {message.role === 'assistant' && <Pressable accessibilityRole="button" onPress={() => call.replay(message.content)}
+              disabled={busyReply || status === 'transcribing' || status === 'paused'} style={s.replay}>
+              <Ionicons name="volume-medium" size={17} color={colors.purple} /><Text style={s.replayText}>Повторить</Text>
+            </Pressable>}
           </View>
         ))}
+        {!!liveReply && <View style={[s.subtitleBubble, s.aiSubtitle]}>
+          <Text style={s.subtitleSpeaker}>LINGO</Text><Text style={s.subtitleText}>{liveReply}</Text>
+        </View>}
       </ScrollView>
 
       <View style={s.voiceControls}>
-        {showHint ? (
+        {scenario.hint && (showHint ? (
           <View style={s.hintCard}>
             <Ionicons name="bulb" size={18} color={colors.orange} />
             <Text style={s.hintText}>{scenario.hint}</Text>
@@ -454,17 +294,18 @@ export default function VoiceCoachScreen({ model, onClose }) {
             <Ionicons name="bulb-outline" size={18} color={colors.orange} />
             <Text style={s.showHintText}>Показать подсказку</Text>
           </Pressable>
-        )}
-        <Text style={s.statusText}>{statusLabel}</Text>
-        <Pressable
-          disabled={status === "thinking" || status === "speaking" || status === "loading" || status === "transcribing"}
-          onPress={status === "listening" ? stopListening : startListening}
+        ))}
+        <Text accessibilityLiveRegion="polite" style={s.statusText}>{statusLabel}</Text>
+        <Pressable accessibilityRole="button" accessibilityLabel={micLabel}
+          disabled={status === "loading" || status === "transcribing"}
+          onPress={call.microphone}
           style={[s.micOrb, status === "listening" && s.micListening, (status === "thinking" || status === "speaking") && s.micBusy]}
         >
           {status === "thinking" || status === "transcribing" ? <ActivityIndicator size="large" color={colors.text} /> : (
-            <Ionicons name={status === "listening" ? "stop" : status === "speaking" ? "volume-high" : "mic"} size={42} color={colors.text} />
+            <Ionicons name={status === "listening" ? "stop" : status === "speaking" ? "hand-left" : "mic"} size={42} color={colors.text} />
           )}
         </Pressable>
+        {busyReply && <Text style={s.statusText}>{status === 'speaking' && engine === 'system' && autoContinue ? 'Скажи «Wait» или нажми, чтобы перебить' : 'Перебить'}</Text>}
         {error ? <Text style={s.errorText}>{error}</Text> : null}
       </View>
     </View>
@@ -476,7 +317,7 @@ function VoiceSetup(props) {
   const {
     model, modelReady, scenario, setScenario, level, setLevel, mode, setMode,
     strictness, setStrictness, responseLength, setResponseLength, speechRate,
-    setSpeechRate, autoContinue, setAutoContinue, onStart, onClose,
+    setSpeechRate, autoContinue, setAutoContinue, speechModel, preferWhisper, setPreferWhisper, starting, error, onStart, onClose,
   } = props;
   const daily = todayScenario();
   return (
@@ -484,7 +325,7 @@ function VoiceSetup(props) {
       <View style={s.sessionHeader}>
         <Pressable onPress={onClose} style={s.headerButton}><Ionicons name="chevron-back" size={24} color={colors.text} /></Pressable>
         <View style={{ flex: 1 }}>
-          <Text style={s.sessionTitle}>Голосовой тренер</Text>
+          <Text style={s.sessionTitle}>Голосовой звонок</Text>
           <Text style={s.sessionMeta}>{model.shortTitle || model.title} · локально</Text>
         </View>
       </View>
@@ -501,11 +342,11 @@ function VoiceSetup(props) {
 
         <Text style={s.section}>ВЫБЕРИ СЦЕНАРИЙ</Text>
         <View style={s.scenarioGrid}>
-          {SCENARIOS.map((item) => (
+          {[FREE_TALK, ...SCENARIOS].map((item) => (
             <Pressable key={item.id} onPress={() => setScenario(item)} style={[s.scenarioCard, scenario.id === item.id && s.scenarioActive]}>
               <Text style={s.scenarioEmoji}>{item.emoji}</Text>
               <Text style={s.scenarioTitle}>{item.title}</Text>
-              <Text style={s.scenarioSteps}>{item.goals.length} этапа</Text>
+              <Text style={s.scenarioSteps}>{item.goals.length ? `${item.goals.length} этапа` : "Тема по твоему выбору"}</Text>
             </Pressable>
           ))}
         </View>
@@ -519,24 +360,26 @@ function VoiceSetup(props) {
           ))}
         </View>
 
-        <Text style={s.section}>РЕЖИМ ПРЕПОДАВАТЕЛЯ</Text>
+        {!autoContinue && <><Text style={s.section}>РЕЖИМ ПРЕПОДАВАТЕЛЯ</Text>
         <OptionRow options={[["guided", "С объяснениями", "English + короткий разбор"], ["english", "Только English", "Полное погружение"]]} value={mode} onChange={setMode} />
-        <OptionRow options={[["gentle", "Мягко", "Только важные ошибки"], ["strict", "Строго", "Исправлять всё заметное"]]} value={strictness} onChange={setStrictness} />
+        <OptionRow options={[["gentle", "Мягко", "Только важные ошибки"], ["strict", "Строго", "Исправлять всё заметное"]]} value={strictness} onChange={setStrictness} /></>}
         <OptionRow options={[["short", "Коротко", "До двух предложений"], ["normal", "Обычно", "До пяти предложений"]]} value={responseLength} onChange={setResponseLength} />
 
         <Text style={s.section}>ГОЛОС И АВТОМАТИКА</Text>
         <OptionRow options={[[0.72, "Медленно", "Для внимательного слуха"], [0.86, "Обычно", "Естественный темп"]]} value={speechRate} onChange={setSpeechRate} />
-        <Pressable onPress={() => setAutoContinue(!autoContinue)} style={s.toggleRow}>
+        <Pressable accessibilityRole="switch" accessibilityState={{ checked: autoContinue }} onPress={() => setAutoContinue(!autoContinue)} style={s.toggleRow}>
           <View style={{ flex: 1 }}>
             <Text style={s.optionTitle}>Автодиалог</Text>
-            <Text style={s.optionText}>После ответа Lingo микрофон включится снова</Text>
+            <Text style={s.optionText}>ИИ отвечает после паузы и снова включает микрофон. Разбор после звонка.</Text>
           </View>
           <View style={[s.toggle, autoContinue && s.toggleOn]}><View style={[s.toggleKnob, autoContinue && s.toggleKnobOn]} /></View>
         </Pressable>
 
-        <Pressable disabled={!modelReady} onPress={onStart} style={[s.startButton, !modelReady && { opacity: 0.45 }]}>
-          {modelReady ? <Ionicons name="mic" size={22} color={colors.onAccent} /> : <ActivityIndicator color={colors.onAccent} />}
-          <Text style={s.startText}>{modelReady ? `Начать · ${scenario.title}` : "Запускаю модель…"}</Text>
+        {!!speechModel && <OptionRow options={[[false, "Распознавание iPhone", "Голосовое перебивание"], [true, "Whisper", "Перебивание кнопкой"]]} value={preferWhisper} onChange={setPreferWhisper} />}
+        {!!error && <Text accessibilityLiveRegion="polite" style={s.errorText}>{error}</Text>}
+        <Pressable accessibilityRole="button" disabled={!modelReady || starting} onPress={onStart} style={[s.startButton, (!modelReady || starting) && { opacity: 0.45 }]}>
+          {modelReady && !starting ? <Ionicons name="mic" size={22} color={colors.onAccent} /> : <ActivityIndicator color={colors.onAccent} />}
+          <Text style={s.startText}>{starting ? "Подключаю микрофон…" : modelReady ? "Начать разговор" : "Запускаю модель…"}</Text>
         </Pressable>
       </ScrollView>
     </View>
@@ -557,7 +400,7 @@ function OptionRow({ options, value, onChange }) {
   );
 }
 
-function VoiceResult({ scenario, analysis, focus, onSavePractice, analyzing, progress, onAddWord, onRetry, onClose }) {
+function VoiceResult({ scenario, analysis, focus, onSavePractice, analyzing, error, messages, progress, onAddWord, onRetry, onClose }) {
   useTheme();
   const [selected, setSelected] = useState({});
   const [added, setAdded] = useState([]);
@@ -568,7 +411,9 @@ function VoiceResult({ scenario, analysis, focus, onSavePractice, analyzing, pro
   );
   if (!analysis) return (
     <ScrollView style={s.container} contentContainerStyle={s.resultContent}>
-      <Text style={s.resultTitle}>Не удалось получить оценку</Text>
+      <Text style={s.resultTitle}>{error || "Разговор завершён"}</Text>
+      {messages.filter(item => item.role === "user").map(item => <Text key={item.id} style={s.subtitleText}>{item.content}</Text>)}
+      <Pressable accessibilityRole="button" onPress={onClose}><Text style={s.statusText}>Закрыть итог</Text></Pressable>
       {!!focus && <TutorErrorPractice key={focus.original} practice={focus} progress={progress} onSave={onSavePractice} />}
       <Pressable onPress={onRetry} style={s.startButton}><Text style={s.startText}>Новый разговор</Text></Pressable>
     </ScrollView>
@@ -578,7 +423,7 @@ function VoiceResult({ scenario, analysis, focus, onSavePractice, analyzing, pro
     <View style={s.container}>
       <View style={s.sessionHeader}>
         <Pressable onPress={onClose} style={s.headerButton}><Ionicons name="close" size={24} color={colors.text} /></Pressable>
-        <View style={{ flex: 1 }}><Text style={s.sessionTitle}>Результат · {scenario.title}</Text><Text style={s.sessionMeta}>Сохранено в истории ИИ</Text></View>
+        <View style={{ flex: 1 }}><Text style={s.sessionTitle}>Результат · {scenario.title}</Text><Text style={s.sessionMeta}>{error || "Сохранено в истории ИИ"}</Text></View>
       </View>
       <ScrollView contentContainerStyle={s.resultContent}>
         <View style={s.resultHero}><Text style={{ fontSize: 42 }}>🎙️</Text><Text style={s.resultTitle}>{analysis.summary}</Text></View>

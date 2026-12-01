@@ -1,4 +1,4 @@
-import { doctorOpeningClarification, parseVoiceCoachReply } from '../utils/voiceCoachReply';
+import { doctorOpeningClarification, firstSpokenSentence, parseVoiceCoachReply } from '../utils/voiceCoachReply';
 import { notifyModelReady } from './learningNotifications';
 import { withNativeResource, registerResource, releaseNativeResource } from './nativeResources';
 import { budgetMessages, recentTranscript } from '../utils/contextBudget';
@@ -987,6 +987,8 @@ async function completeVoiceCoachMessageUnsafe({
   responseLength,
   messages,
   onToken,
+  onSentence,
+  deferCorrections,
   signal,
 }) {
   assertTutorReplyNotAborted(signal);
@@ -996,10 +998,11 @@ async function completeVoiceCoachMessageUnsafe({
     .filter((item) => item.role === "user" || item.role === "assistant")
     .slice(-12)
     .map(({ role, content }) => ({ role, content }));
-  const languageRule = mode === "english"
+  const spokenMode = deferCorrections ? 'english' : mode;
+  const languageRule = spokenMode === "english"
     ? "Use English only."
     : "Use English for every line of dialogue. If a correction would help, add one brief Russian note on a new line starting exactly with РУССКИЙ КОММЕНТАРИЙ:. Skip the note if there is nothing to correct.";
-  const correctionRule = strictness === "strict"
+  const correctionRule = deferCorrections ? 'Keep the call flowing. Save any corrections for the recap.' : strictness === "strict"
     ? "Briefly correct clear grammar or word-choice mistakes without leaving the scene."
     : "Only correct mistakes that make the learner difficult to understand.";
   const lengthRule = responseLength === "short"
@@ -1007,10 +1010,18 @@ async function completeVoiceCoachMessageUnsafe({
     : "Use up to five short sentences and end with one natural question.";
   const system = [
     `You are ${scenario.role} in an English practice role-play at level ${level}. ${scenario.context}`,
-    "Stay in character and respond to what the learner actually said. For a brief apology or clarification request, rephrase your last question without assuming an answer.",
+    scenario.id === 'free' ? 'Follow the topic the learner chooses and let them change it. Respond to one concrete detail and ask a natural follow-up.'
+      : "Stay in character and respond to what the learner actually said. For a brief apology or clarification request, rephrase your last question without assuming an answer.",
     "Output dialogue only. No speaker labels, markdown or stage directions. Never ask for real personal or payment information.",
     languageRule, correctionRule, lengthRule,
   ].join("\n");
+  let draftText = '', first = null;
+  const stream = event => {
+    if (!onSentence || first || signal?.aborted || !event?.token) return;
+    draftText += event.token;
+    first = firstSpokenSentence(draftText);
+    if (first) onSentence(first);
+  };
   const generate = retry => completeWithGuard(llama, {
     messages: [{ role: "system", content: retry ? system + "\nTry again. Return only an English reply in character. Leave out any Russian note." : system }, ...history],
     n_predict: responseLength === "short" ? 90 : 170,
@@ -1018,18 +1029,24 @@ async function completeVoiceCoachMessageUnsafe({
     top_k: 40,
     top_p: 0.9,
     repeat_penalty: 1.08,
-  }, undefined, 75000);
-  const draft = await generate(false);
-  assertTutorReplyNotAborted(signal);
-  let result = parseVoiceCoachReply(draft?.text, mode);
-  if (!result) {
-    const retry = await generate(true);
+  }, stream, 75000);
+  const stop = () => { llama.stopCompletion().catch(() => {}); };
+  signal?.addEventListener('abort', stop, { once: true });
+  try {
+    const draft = await generate(false);
     assertTutorReplyNotAborted(signal);
-    result = parseVoiceCoachReply(retry?.text, mode);
-  }
-  result ||= { text: "Could you say a little more, please?" };
-  onToken?.(result.text);
-  return result;
+    let result = parseVoiceCoachReply(draft?.text, spokenMode);
+    if (!result && first) result = { text: first };
+    if (!result) {
+      draftText = '';
+      const retry = await generate(true);
+      assertTutorReplyNotAborted(signal);
+      result = parseVoiceCoachReply(retry?.text, spokenMode) || (first && { text: first });
+    }
+    result ||= { text: "Could you say a little more, please?" };
+    onToken?.(result.text);
+    return result;
+  } finally { signal?.removeEventListener('abort', stop); }
 }
 
 registerResource('llm', unloadModelUnsafe, stopGeneration);
