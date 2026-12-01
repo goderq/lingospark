@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { errorFeedback } from '../src/utils/errorFeedback.js';
-import { getAlternativeExplanations, getRelevantReinforcement, getExplanationExamples, getExplanationSections } from '../src/utils/explanations.js';
+import { explainSelectedOption, getAlternativeExplanations, getAssemblyExplanation, getRelevantReinforcement, getExplanationExamples, getExplanationSections } from '../src/utils/explanations.js';
 import { getCoursePracticePhrases } from '../src/data/courseDialogues.js';
 import { lessons } from '../src/data/course.js';
 import { nextLearningStep, readQuickSession } from '../src/utils/learningContinuation.js';
@@ -19,7 +19,12 @@ assert.equal(errorFeedback(task('My name is Anna'), 'Меня зовут Анн�
 assert.equal(errorFeedback(task('Hello', { answers: ['Hi'] }), 'Hi').kind, 'accepted');
 const authored = task('is', { type: 'choice', options: ['is', 'am'], optionExplanations: { am: 'Am согласуется с I, а здесь подлежащее she.' } });
 assert.equal(errorFeedback(authored, 'am').kind, 'authored');
-assert.deepEqual(getAlternativeExplanations({ answer: 'Hello', answers: ['Hi'], options: ['Hello', 'Hi', 'Bye'] }).map(item => item.title), ['Почему не «Bye»']);
+const choices = { answer: 'Hello', answers: ['Hi'], options: ['Hello', 'Hi', 'Bye'] };
+assert.deepEqual(getAlternativeExplanations(choices), []);
+assert.deepEqual(getAlternativeExplanations({ ...choices, optionExplanations: { Bye: 'Bye завершает разговор.' } }).map(item => item.title), ['Почему не «Bye»']);
+const assembly = task('Did you call Anna?', { type: 'build' });
+assert.match(getAssemblyExplanation(assembly), /затем подлежащее и смысловой глагол в начальной форме/);
+assert.match(explainSelectedOption(assembly, { selected: 'You did call Anna?' }), /позиция 1/);
 assert.ok(!getExplanationExamples({ prompt: 'Say ___ to a friend', answer: 'Hello', answers: ['Hi'] }, { selected: 'Hi' }).some(item => item.text.includes('✕')));
 assert.ok(!getExplanationSections({ prompt: 'Is this gift for me?', answer: 'Это мне?' }).find(section => section.id === 'rule').text.includes('have/has + V3'));
 const contrast = lessons[0].exercises.find(item => item.id === 'mega-greetings-2').optionExplanations['Where are you from?'];

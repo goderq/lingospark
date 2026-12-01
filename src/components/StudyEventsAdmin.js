@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, Modal, Pressable, Text, TextInput, View } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { Ionicons } from '@expo/vector-icons';
 import { groupDueDate, groupTopicName, groupTopics } from '../utils/groupStudy';
 import { eventDate, eventDay, eventDayDeck, eventFormats } from '../utils/studyEvents';
 import { eventAiLevels, eventExerciseRequest, eventPlanRequest, validEventExercisePair } from '../utils/studyEventAi';
@@ -9,6 +10,7 @@ import { useAuth } from '../store/AuthContext';
 import PracticeScreen from '../screens/PracticeScreen';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { PrimaryButton } from './UI';
+import ToolSheet from './ToolSheet';
 import { colors, createThemedStyles, useTheme } from '../theme';
 
 const PAGE = 30;
@@ -45,6 +47,8 @@ export default function StudyEventsAdmin({ localOnly = false, onOpenEditor }) {
   const [editing, setEditing] = useState(null);
   const [preview, setPreview] = useState(null);
   const [report, setReport] = useState(null);
+  const [eventMenu, setEventMenu] = useState(null);
+  const [publicationOpen, setPublicationOpen] = useState(false);
   const [searching, setSearching] = useState(false);
   const [query, setQuery] = useState('');
   const [notice, setNotice] = useState('');
@@ -57,6 +61,8 @@ export default function StudyEventsAdmin({ localOnly = false, onOpenEditor }) {
   const [generating, setGenerating] = useState(null);
   const [checkingDay, setCheckingDay] = useState(null);
   const aiRequest = useRef(null);
+  const editorY = useRef(0);
+  const dayPositions = useRef({});
   const working = busy || Boolean(generating);
   const running = useRef(false);
   const run = async task => {
@@ -81,7 +87,15 @@ export default function StudyEventsAdmin({ localOnly = false, onOpenEditor }) {
   const matches = groupTopics.filter(topic => (topic.title + ' ' + topic.level).toLowerCase().includes(query.trim().toLowerCase()));
   const hasCustom = customDays.some(Boolean);
   const invalidCustom = customDays.some(pair => pair && !validEventExercisePair(pair));
-  const unapproved = customDays.some(pair => pair && !pair.approved);
+  const publicationDays = topics.map((id, index) => {
+    const title = groupTopicName(id);
+    const pair = customDays[index];
+    const issue = !title ? 'Выбери тему из каталога.' : pair && (!validEventExercisePair(pair) || formats[index] !== 'mixed')
+      ? 'Исправь собственное упражнение.' : pair && pair.approved !== true ? 'Подтверди собственное упражнение.' : null;
+    return { title: title || id, format: eventFormats[formats[index]] || eventFormats.mixed, issue, pair };
+  });
+  const canPublish = name.trim().length >= 2 && validDate && topics.length > 0 && !publicationDays.some(day => day.issue);
+  const endsOn = validInputDate && topics.length ? eventDate(parsedDate + (topics.length - 1) * DAY_MS) : null;
   const draftKey = user?.id && `@lingospark/event-admin-draft/${user.id}`;
   const payload = () => ({ name: name.trim(), description: description.trim(), starts_on: startsOn, topics, formats,
     custom_days: hasCustom ? topics.map((_, index) => customDays[index] || null) : null,
@@ -220,6 +234,10 @@ export default function StudyEventsAdmin({ localOnly = false, onOpenEditor }) {
     </View>}
   </>;
   const publish = () => run(async () => {
+    if (!canPublish) return;
+    setPublicationOpen(false);
+    onOpenEditor?.(0);
+    if (startsOn < eventDate(Date.now())) { setNotice(errors.invalid_event_date); return; }
     let options = payload();
     if (copyPending && !draftId) {
       // Give the copy its own ID before publication, even if an identical event exists.
@@ -238,6 +256,21 @@ export default function StudyEventsAdmin({ localOnly = false, onOpenEditor }) {
       await load(offset);
     }) },
   ]);
+  const openReport = event => run(async () => {
+    const data = await manageStudyEvents('report', { event_id: event.id });
+    setReport({ event, data });
+    onOpenEditor?.(0);
+  });
+  const eventAction = (title, icon, action) => <Pressable key={title} style={s.eventAction} accessibilityRole="button" disabled={working}
+    onPress={() => { setEventMenu(null); action(); }}>
+    <Ionicons name={icon} size={18} color={colors.purple} /><Text style={s.title}>{title}</Text>
+  </Pressable>;
+  const goToPublicationDay = (index, day) => {
+    setPublicationOpen(false);
+    if (day.pair && groupTopicName(topics[index])) setCheckingDay(index);
+    else if (!groupTopicName(topics[index])) chooseDay(index);
+    onOpenEditor?.(editorY.current + (dayPositions.current[index] || 0));
+  };
 
   return <>
     {localOnly && <Text style={s.muted}>Офлайн можно подготовить событие и сохранить его на устройстве. Для публикации подключись к интернету.</Text>}
@@ -248,8 +281,28 @@ export default function StudyEventsAdmin({ localOnly = false, onOpenEditor }) {
         <PracticeScreen title={preview.title} preview presetDeck={preview.deck} onClose={() => setPreview(null)} />
       </SafeAreaView>
     </Modal>}
+    {!localOnly && publicationOpen && <ToolSheet visible title="Проверка перед публикацией" onClose={() => setPublicationOpen(false)}>
+      <View style={s.publication}>
+        <Text style={s.title}>{name.trim() || 'Без названия'}</Text>
+        {!!description.trim() && <Text style={s.muted}>{description.trim()}</Text>}
+        {!!endsOn && <Text style={s.muted}>{groupDueDate(startsOn)} — {groupDueDate(endsOn)} · 00:00 UTC</Text>}
+        {name.trim().length < 2 && <Text style={s.issue}>Введи название из двух или более символов.</Text>}
+        {!validDate && <Text style={s.issue}>{errors.invalid_event_date}</Text>}
+        {!topics.length && <Text style={s.issue}>Добавь хотя бы один день.</Text>}
+        {publicationDays.map((day, index) => <View key={index} style={s.dayCard}>
+          <Text style={s.title}>День {index + 1} · {day.title}</Text>
+          <Text style={s.muted}>{`${day.format}${day.pair?.approved && !day.issue ? ' · Упражнение подтверждено' : ''}`}</Text>
+          {!!day.issue && <>
+            <Text style={s.issue}>{day.issue}</Text>
+            <PrimaryButton title={`Исправить день ${index + 1}`} variant="secondary" onPress={() => goToPublicationDay(index, day)} />
+          </>}
+        </View>)}
+        <PrimaryButton title="Опубликовать для всех" disabled={working || !canPublish} onPress={publish} />
+        <PrimaryButton title="Вернуться в редактор" variant="secondary" onPress={() => setPublicationOpen(false)} />
+      </View>
+    </ToolSheet>}
     {report ? <EventReport event={report.event} data={report.data} onClose={() => setReport(null)} /> : <>
-    <View style={s.card}>
+    <View style={s.card} onLayout={event => { editorY.current = event.nativeEvent.layout.y; }}>
       <Text style={s.heading}>{draftId ? 'Редактирование черновика' : 'Новое событие'}</Text>
       {!!draftId && <PrimaryButton title="Начать новое событие" variant="secondary" disabled={working} onPress={reset} />}
       <PrimaryButton title={showAi ? 'Скрыть помощника' : 'Создать событие с ИИ'} variant="secondary" disabled={working} onPress={() => setShowAi(value => !value)} />
@@ -268,7 +321,7 @@ export default function StudyEventsAdmin({ localOnly = false, onOpenEditor }) {
       <Field label="Описание" value={description} onChangeText={setDescription} maxLength={280} editable={!working} />
       <Field label="Дата начала (ГГГГ-ММ-ДД)" value={startsOn} onChangeText={setStartsOn} autoCorrect={false} maxLength={10} editable={!working} />
       <Text style={s.muted}>Задания открываются по одному в день в 00:00 UTC.</Text>
-      {topics.map((id, index) => <View key={index} style={s.dayCard}>
+      {topics.map((id, index) => <View key={index} style={s.dayCard} onLayout={event => { dayPositions.current[index] = event.nativeEvent.layout.y; }}>
         <View style={s.row}>
           <Text style={s.day}>День {index + 1} · {groupTopicName(id) || id} · {eventFormats[formats[index]] || eventFormats.mixed}</Text>
           <Pressable style={s.remove} accessibilityRole="button" accessibilityLabel={'Убрать день ' + (index + 1)}
@@ -319,8 +372,7 @@ export default function StudyEventsAdmin({ localOnly = false, onOpenEditor }) {
         <PrimaryButton title="Открыть с устройства" variant="secondary" disabled={working} onPress={openFromDevice} />
       </>}
       {!localOnly && <PrimaryButton title="Сохранить черновик" variant="secondary" disabled={working || !validInputDate || invalidCustom} onPress={saveDraft} />}
-      {unapproved && <Text style={s.muted}>Подтверди собственные упражнения, чтобы опубликовать событие.</Text>}
-      {!localOnly && <PrimaryButton title="Опубликовать для всех" disabled={working || name.trim().length < 2 || !validDate || !topics.length || invalidCustom || unapproved} onPress={publish} />}
+      {!localOnly && <PrimaryButton title="Проверить и опубликовать" disabled={working} onPress={() => setPublicationOpen(true)} />}
     </View>
     {!localOnly && <>
     <Text style={s.heading}>События и черновики</Text>
@@ -329,18 +381,24 @@ export default function StudyEventsAdmin({ localOnly = false, onOpenEditor }) {
       const day = eventDay(event);
       const status = event.cancelled_at ? 'Отменено' : event.draft ? 'Черновик' : day < 0 ? 'Запланировано' : day >= event.topics.length ? 'Завершено' : 'Идёт';
       return <View key={event.id} style={s.card}>
-        <Text style={s.title}>{event.name || 'Без названия'}</Text>
-        <Text style={s.muted}>{status} · {groupDueDate(event.starts_on)}{event.topics.length ? ' — ' + groupDueDate(event.ends_on) : ''}</Text>
-        <Text style={s.muted}>{event.topics.map(id => groupTopicName(id) || id).join(' · ')}</Text>
+        <View style={s.row}>
+          <View style={s.eventHeading}>
+            <Text style={s.title}>{event.name || 'Без названия'}</Text>
+            <Text style={s.muted}>{status} · {groupDueDate(event.starts_on)}{event.topics.length ? ' — ' + groupDueDate(event.ends_on) : ''}</Text>
+          </View>
+          {(!event.draft || !event.cancelled_at || event.topics.length > 0) && <Pressable style={s.eventMenu} accessibilityRole="button"
+            accessibilityLabel={`Действия события · ${event.name || 'Без названия'}`} accessibilityState={{ expanded: eventMenu === event.id }}
+            disabled={working} onPress={() => setEventMenu(id => id === event.id ? null : event.id)}>
+            <Ionicons name="ellipsis-horizontal" size={22} color={colors.text} />
+          </Pressable>}
+        </View>
         {event.draft && !event.cancelled_at && <PrimaryButton title="Открыть черновик" variant="secondary" disabled={working}
-          onPress={() => editDraft(event)} />}
-        {event.topics.length > 0 && <PrimaryButton title="Дублировать событие" variant="secondary" disabled={working}
-          onPress={() => duplicateEvent(event)} />}
-        {!event.draft && <PrimaryButton title="Отчёт о событии" variant="secondary" disabled={busy} onPress={() => run(async () => {
-          const data = await manageStudyEvents('report', { event_id: event.id });
-          setReport({ event, data });
-        })} />}
-        {!event.cancelled_at && <PrimaryButton title="Отменить событие" variant="secondary" disabled={busy} onPress={() => cancel(event)} />}
+          onPress={() => { setEventMenu(null); editDraft(event); onOpenEditor?.(0); }} />}
+        {eventMenu === event.id && <View style={s.dayCard}>
+          {!event.draft && eventAction('Отчёт о событии', 'stats-chart-outline', () => openReport(event))}
+          {event.topics.length > 0 && eventAction('Дублировать событие', 'copy-outline', () => duplicateEvent(event))}
+          {!event.cancelled_at && eventAction('Отменить событие', 'close-circle-outline', () => cancel(event))}
+        </View>}
       </View>;
     })}
     {offset > 0 && <PrimaryButton title="Предыдущая страница" variant="secondary" disabled={busy} onPress={() => run(() => load(offset - PAGE))} />}
@@ -421,6 +479,11 @@ const s = createThemedStyles(() => ({
   title: { color: colors.text, fontWeight: '700', fontSize: 15 },
   muted: { color: colors.textMuted, fontSize: 14, lineHeight: 20 },
   row: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  eventHeading: { flex: 1, gap: 4 },
+  eventMenu: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
+  eventAction: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 8 },
+  publication: { gap: 12, paddingBottom: 5 },
+  issue: { color: colors.orange, fontSize: 14, fontWeight: '700' },
   day: { flex: 1, color: colors.text, fontSize: 14 },
   remove: { justifyContent: 'center', minHeight: 44, paddingHorizontal: 8 },
   accent: { color: colors.purple, fontWeight: '700' },

@@ -50,11 +50,12 @@ function reviewVariants(item, topic) {
   const options = [findReinforcement(linked), findReinforcement(linked, { practiceVariant: 1 }), dialogue];
   if (item.id === 'j-understand-1') options.push(afternoonGreeting);
   if (construction === 'pastGo') options.push(extraPastGo);
-  for (const [english, russian] of linkedPhrases) {
-    const explanation = `${english} — ${russian}.`;
+  for (const [english, russian, context] of linkedPhrases) {
+    const explanation = `${english} — ${russian}`;
     options.push(item.skill === 'vocabulary' ? { type: 'choice', prompt: `Что означает «${english}»?`, answer: russian,
       options: linkedPhrases.map(([, translation]) => translation), explanation }
-      : { type: 'translate', prompt: `Скажи по-английски: «${russian}»`, answer: english, explanation });
+      : { type: 'translate', prompt: `Скажи по-английски: «${russian}»`, answer: english, explanation,
+        ...(item.skill === 'conversation' && context && { context }) });
   }
   return options.filter(Boolean).map(variant => {
     if (item.type !== 'build') return variant;

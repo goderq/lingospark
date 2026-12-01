@@ -8,6 +8,7 @@ const lower = (value) => clean(value).toLocaleLowerCase("ru");
 const isRussian = (value) => /[а-яё]/i.test(clean(value));
 const hasLatin = (value) => /[a-z]/i.test(clean(value));
 const shortAnswer = (value) => clean(value).split(/\s+/).length <= 3;
+const withTerminalPunctuation = text => /[.!?]$/.test(text) ? text : `${text}.`;
 
 const filledExample = (item) => {
   const prompt = clean(item?.prompt);
@@ -58,7 +59,7 @@ const ruleFor = (item, context) => {
     ].filter(Boolean).join(" ");
   }
   if (item?.type === "build")
-    return "Английская фраза строится блоками: подлежащее → вспомогательный или основной глагол → дополнение → обстоятельство. В вопросе вспомогательный глагол ставится перед подлежащим. " + signalExplanation(item);
+    return assemblyOrderRule(clean(item.answer)) || clean(item.hint || item.explanation) || `Порядок в этой фразе: ${clean(item.answer).split(/\s+/).join(' → ')}.`;
   if (item?.type === "translate")
     return "Переводи не отдельные слова, а намерение всей фразы. Обязательно сохрани время, отрицание, степень вежливости и связь между частями предложения.";
   if (isRussian(item?.answer) && hasLatin(item?.prompt))
@@ -67,16 +68,17 @@ const ruleFor = (item, context) => {
 };
 
 export const explainSelectedOption = (item, context = {}) => {
+  if (item.type === 'build' && clean(context.selected)) return explainAssemblyAttempt(item, context.selected);
   return errorFeedback(item, context.selected).text;
 };
 
 export function getAlternativeExplanations(item = {}) {
   // In build tasks options are word tiles, not competing complete answers.
   if (item.type === 'build' || item.type === 'translate') return [];
-  return (item.options || []).filter((option) => !evaluateExercise(item, option).correct).map((option) => ({
-    title: `Почему не «${option}»`,
-    text: explainSelectedOption(item, { selected: option }),
-  }));
+  return (item.options || []).flatMap(option => {
+    const feedback = errorFeedback(item, option);
+    return ['accepted', 'compare', 'empty'].includes(feedback.kind) ? [] : [{ title: `Почему не «${option}»`, text: feedback.text }];
+  });
 }
 
 export function getAssemblyExplanation(item = {}) {
@@ -85,19 +87,17 @@ export function getAssemblyExplanation(item = {}) {
   const words = answer.split(/\s+/).filter(Boolean);
   if (!words.length) return null;
   const blocks = assemblyBlocks(item);
-  if (blocks) {
-    const meanings = blocks.map(({english, russian}) => `${english} — ${russian}`).join('\n');
-    return `${meanings}\n\nПорядок: ${blocks.map((block) => block.english).join(' → ')}.\n${assemblyOrderRule(answer)}\n${item.hint ? `Подсказка: ${item.hint}` : ''}`.trim();
-  }
-  const nameStatement = answer.match(/^My name is (.+)$/i);
-  if (nameStatement) {
-    return `My name — «моё имя»: My относится к слову name и стоит перед ним.\nIs — форма глагола be, связывает My name с именем.\n${nameStatement[1]} — имя, которое ты называешь.\nПорядок: My name → is → ${nameStatement[1]}.\nВсе эти слова нужны для полной фразы. Они не являются неправильными вариантами ответа.`;
-  }
-  return `Правильная последовательность: ${words.join(' → ')}.\nКаждая плитка — часть предложения, а не отдельный ответ на весь вопрос. Читай слова вместе: «${answer}».\n${clean(item.hint) ? `Подсказка к сборке: ${clean(item.hint)}.\n` : ''}Проверь порядок по готовой фразе, сохрани служебные слова и повторяющиеся слова, если они встречаются в ответе несколько раз.`;
+  const name = answer.match(/^My name is (.+)$/i)?.[1];
+  const sequence = blocks?.map(block => block.english) || (name ? ['My name', 'is', name] : words);
+  return [blocks?.map(({ english, russian }) => `${english} — ${russian}`).join('\n'),
+    `Порядок: ${withTerminalPunctuation(sequence.join(' → '))}`, assemblyOrderRule(answer) || clean(item.hint || item.explanation)].filter(Boolean).join('\n');
 }
 
 function assemblyOrderRule(answer) {
   if (/^My name is /i.test(answer)) return 'My уточняет, чьё это имя, и стоит перед name. Затем is связывает My name с именем человека.';
+  if (/^This is my (?:friend|colleague|sister|brother) /i.test(answer)) return 'Начни с This is, чтобы представить человека. После my идёт слово, которое объясняет, кто это, а затем имя.';
+  if (/^Nice to meet you too\b/i.test(answer)) return 'После nice идёт to meet. You называет собеседника, а too в конце значит «тоже».';
+  if (/^Did\b/i.test(answer)) return 'В вопросе о прошлом сначала ставь Did, затем подлежащее и смысловой глагол в начальной форме.';
   if (/^What do you do/i.test(answer)) return 'Первое do помогает задать вопрос и стоит перед you. Второе do означает «занимаешься». Оба слова нужны.';
   if (/^Not only /i.test(answer)) return 'После Not only в начале предложения нужна инверсия: was he, а не he was. Во второй части после but порядок обычный: he also forgot.';
   if (/^(May|Can|Could|Would|Have|Is|Does|How long have|Where is|When is)/i.test(answer)) return 'В этом вопросе вспомогательный или модальный глагол стоит перед подлежащим. Если есть вопросительные слова, они идут первыми. Остальные части сохраняют связи, показанные в схеме.';
@@ -106,7 +106,7 @@ function assemblyOrderRule(answer) {
   if (/^If I had known /i.test(answer)) return 'If + had known задаёт нереальное условие в прошлом. Затем would have helped обозначает несостоявшийся результат.';
   if (/\b(has been stolen|has not been cleaned|was trained|were taken|must be reduced|is protected|are passed down)\b/i.test(answer)) return 'Здесь предмет получает действие: сначала называем его, затем ставим всю глагольную группу пассивного залога, сохраняя её порядок.';
   if (/\b(didn't|has not)\b/i.test(answer)) return 'Отрицание входит в глагольную группу. Не отделяй not (или n’t) от вспомогательного глагола; после didn’t нужен глагол в начальной форме.';
-  return 'Собирай фразу смысловыми блоками в указанном порядке. Внутри блока сохраняй связанные слова: предлог с дополнением, определение с существительным, части устойчивого выражения.';
+  return null;
 }
 
 export function explainAssemblyAttempt(item, actual) {
@@ -121,7 +121,7 @@ export function explainAssemblyAttempt(item, actual) {
   if (first >= 0 && given[first]) {
     messages.push(`${analysis.sameWords ? 'Все слова есть, но нарушен порядок. ' : ''}Первое расхождение — позиция ${first + 1}: у тебя «${given[first]}», в образце «${expected[first]}».`);
   }
-  messages.push(`Собери: ${analysis.expected}.`);
+  messages.push(`Собери: ${withTerminalPunctuation(analysis.expected)}`);
   return messages.join('\n');
 }
 
@@ -132,7 +132,7 @@ const breakdownFor = (item) => {
   if (item?.type === "translate")
     return `Исходная фраза: ${prompt.replace(/^(переведи|напиши перевод)\s*:?\s*/i, "")}\nЕстественный перевод: ${answer}\nПроверка: смысл и время сохранены, лишнего перевода на втором языке нет.`;
   if (item?.type === "build")
-    return `Готовая фраза: ${answer}\nБлоки: ${answer.split(/\s+/).join(" · ")}\nПрочитай результат целиком: служебные слова должны стоять рядом с теми словами, которыми они управляют.`;
+    return getAssemblyExplanation(item) || answer;
   if (prompt.includes("___"))
     return `Предложение после подстановки: ${example}\nВставка: ${answer}. Она заполняет ровно ту грамматическую роль, которую требует окружение пропуска.`;
   return `Вопрос: ${prompt}\nПравильный ответ: ${answer}${example && example !== answer ? `\nПример в контексте: ${example}` : ""}`;

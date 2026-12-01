@@ -180,6 +180,20 @@ assert.equal(customResult.answers[0][customItem.id], false);
 const [customRepeat] = eventPersonalResult(eventHistory(customFinished)[0].event, customResult).deck;
 assert.equal(customRepeat.prompt, generatedReview.prompt);
 assert.ok(evaluateExercise(customRepeat, 'sent').correct);
+const reviewTopics = [
+  ['shopping', 'phrases', 'I would like to return this item', /I would like to/],
+  ['hotel', 'dialogue', 'I have a reservation under Petrov', /I have a reservation under/],
+  ['health', 'dialogue', 'I have had a sore throat for two days', /I have had .+ for /],
+  ['phone', 'phrases', 'I will call you back in ten minutes', /I will call you back /],
+];
+for (const [topic, format, originalAnswer, pattern] of reviewTopics) {
+  const original = eventPracticeDeck(topic, format).find(item => item.answer === originalAnswer);
+  assert.ok(original, `${topic} ${format} must contain the original exercise`);
+  const recap = eventPersonalResult({ topics: [topic], formats: [format] }, { days: { 0: true }, answers: { 0: { [original.id]: false } } });
+  assert.equal(recap.deck.length, 3);
+  assert.ok(recap.deck.every(item => pattern.test(item.answer) && item.answer !== original.answer && item.type === original.type));
+  if (format === 'dialogue') assert.ok(recap.deck.every(item => item.context));
+}
 const repeatedEvent = finishPracticeSession(finishedEvent, secondDay, { ...groupAttempt, id: 'event-retake' }, now + DAY, { event, index: 1 });
 assert.equal(repeatedEvent.studyEventResults, finishedEvent.studyEventResults);
 const joined = joinStudyEvent({}, event, now);

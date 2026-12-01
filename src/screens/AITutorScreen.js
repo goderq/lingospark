@@ -490,10 +490,9 @@ export function TutorChat({ model, onModels, onVoice, onDirector, onNavigate, pr
   const [coursePractice, setCoursePractice] = useState(restoredDraft?.coursePractice || null);
   const [toolsPanel, setToolsPanel] = useState(null);
   const [lessonHelp, setLessonHelp] = useState(0);
-  const [courseGoalOpen, setCourseGoalOpen] = useState(false);
   const [goalSummaryOpen, setGoalSummaryOpen] = useState(false);
   useEffect(() => {
-    setCourseGoalOpen(false);
+    setToolsPanel(panel => panel === 'goal' ? null : panel);
     setGoalSummaryOpen(false);
     setLessonHelp(0);
   }, [coursePractice?.topicId, coursePractice?.requestId]);
@@ -542,6 +541,7 @@ export function TutorChat({ model, onModels, onVoice, onDirector, onNavigate, pr
   const [speechTranscribing, setSpeechTranscribing] = useState(false);
   const [error, setError] = useState("");
   const keyboardVisible = keyboard.visible;
+  const modeTitle = DIALOGUE_MODES.find(item => item.id === dialogueMode)?.title || 'Живой';
   const [replyStage, setReplyStage] = useState('thinking');
   const [retryRequest, setRetryRequest] = useState(null);
   const requestRef = useRef(null);
@@ -1015,11 +1015,11 @@ export function TutorChat({ model, onModels, onVoice, onDirector, onNavigate, pr
         <View style={[styles.onlineDot, { backgroundColor: modelReady ? colors.mint : colors.orange }]} />
         <View style={{ flex: 1 }}>
           <Text numberOfLines={1} style={styles.chatTitle}>Lingo · {model.shortTitle || model.title}</Text>
-          <Text accessibilityLiveRegion="polite" style={styles.chatStatus}>{!modelReady ? `Загружаю модель · ${progressLabel}` : speechTranscribing ? 'Распознаю речь…' : listening ? 'Слушаю…' : generating ? replyStage === 'stopped' ? 'Останавливаю…' : replyStage === 'rewriting' ? 'Переформулирую ответ…' : replyStage === 'checking' ? 'Проверяю язык и повторы…' : 'Обдумываю ответ…' : replyStage === 'stopped' ? 'Ответ остановлен' : 'Английский диалог · офлайн'}</Text>
+          <Text accessibilityLiveRegion="polite" numberOfLines={1} style={styles.chatStatus}>{!modelReady ? `Загружаю модель · ${progressLabel}` : speechTranscribing ? 'Распознаю речь…' : listening ? 'Слушаю…' : generating ? replyStage === 'stopped' ? 'Останавливаю…' : replyStage === 'rewriting' ? 'Переформулирую ответ…' : replyStage === 'checking' ? 'Проверяю язык и повторы…' : 'Обдумываю ответ…' : replyStage === 'stopped' ? 'Ответ остановлен' : `${level} · ${modeTitle} · офлайн`}</Text>
         </View>
         <Pressable accessibilityLabel={keyboardVisible ? 'Скрыть клавиатуру' : 'Инструменты разговора'} onPress={() => { Keyboard.dismiss(); if (!keyboardVisible) setToolsPanel('menu'); }} style={styles.headerButton}><Ionicons name={keyboardVisible ? 'chevron-down' : 'ellipsis-horizontal'} size={25} color={colors.text} /></Pressable>
-        {toolsPanel && <ToolSheet visible onClose={() => setToolsPanel(null)} title={toolsPanel === 'settings' ? 'Настройки диалога' : 'Твой разговор'} actions={toolsPanel === 'menu' ? [
-          { title: 'Настройки диалога', detail: `${level} · ${topic} · ${DIALOGUE_MODES.find(item => item.id === dialogueMode)?.title || 'Живой'}`, icon: 'options-outline', onPress: () => setToolsPanel('settings') },
+        {toolsPanel && <ToolSheet visible onClose={() => setToolsPanel(null)} title={toolsPanel === 'goal' ? 'Цель урока' : toolsPanel === 'settings' ? 'Настройки диалога' : 'Твой разговор'} actions={toolsPanel === 'menu' ? [
+          { title: 'Настройки диалога', detail: `${level} · ${topic} · ${modeTitle}`, icon: 'options-outline', onPress: () => setToolsPanel('settings') },
           { title: 'Новое собеседование', detail: 'Три шага и короткий разбор', icon: 'briefcase-outline', onPress: () => startConversation('interview') },
           { title: 'Голосовой режим', detail: 'Практика речи с собеседником', icon: 'mic-outline', onPress: onVoice },
           { title: 'История разговоров', detail: 'Открой сохранённый диалог вручную', icon: 'time-outline', onPress: () => setHistoryOpen(true) },
@@ -1061,30 +1061,31 @@ export function TutorChat({ model, onModels, onVoice, onDirector, onNavigate, pr
             </View>
             <Text style={styles.smallMuted}>{DIALOGUE_MODES.find(item => item.id === dialogueMode)?.hint}</Text>
           </>}
+          {toolsPanel === 'goal' && !!courseTutorContext(coursePractice, level, topic) && <View style={styles.courseGoalDetails}>
+            <Text style={styles.courseGoalTitle}>{coursePractice.goal || topic}</Text>
+            <Text style={{ color: colors.textMuted, lineHeight: 21 }}>Помощь открывается по шагам.</Text>
+            {dialogueTurns >= 2 && <Pressable onPress={() => setGoalSummaryOpen(value => !value)} style={{ minHeight: 44, justifyContent: 'center' }}><Text style={{ color: colors.mint }}>{goalSummaryOpen ? 'Свернуть итог по цели' : 'Посмотреть итог по цели'}</Text></Pressable>}
+            {dialogueTurns >= 2 && goalSummaryOpen && <>
+              <Text style={{ color: colors.text, fontWeight: '700' }}>Что получилось применить</Text>
+              {dialogueEvidence.map(item => <Text key={item.prompt} style={{ color: item.matched ? colors.mint : colors.textMuted, lineHeight: 22 }}>{item.matched ? '✓ Есть совпадение с образцом' : '○ Пока нет совпадения с образцом'}: {item.prompt}</Text>)}
+              <Text style={{ color: colors.textMuted, fontSize: 12 }}>Совпадения проверяются по фразам из урока.</Text>
+              <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: !!coursePractice.goalReached }} onPress={() => setCoursePractice(value => ({ ...value, goalReached: !value.goalReached }))} style={{ minHeight: 44, justifyContent: 'center' }}><Text style={{ color: colors.mint }}>{coursePractice.goalReached ? '✓ По моей оценке, цель разговора достигнута' : 'Отметить: я смог добиться цели разговора'}</Text></Pressable>
+              {!!coursePractice.phrases?.length && <Text style={{ color: colors.text, lineHeight: 23 }}>Полезные выражения: {coursePractice.phrases.map(item => item.english).join(' · ')}</Text>}
+            </>}
+            <Pressable onPress={() => setLessonHelp(value => Math.min(3, value + 1))} style={{ minHeight: 44, justifyContent: 'center' }}><Text style={{ color: colors.purple, fontWeight: '700' }}>{lessonHelp === 0 ? 'Нужен намёк' : lessonHelp === 1 ? 'Покажи начало фразы' : 'Покажи пример'}</Text></Pressable>
+            {lessonHelp > 0 && <Text style={{ color: colors.text, lineHeight: 23 }}>{lessonHelp === 1 ? 'Ответь на один вопрос собеседника. Используй выражения изученной темы.' : lessonHelp === 2 ? `${coursePractice.phrases?.[0]?.english?.split(' ').slice(0, 3).join(' ') || 'Попробуй короткую фразу'}…` : coursePractice.phrases?.[0]?.english || 'Открой примеры в учебной теме.'}</Text>}
+            {lessonHelp >= 3 && !!coursePractice.phrases?.[0] && <Pressable onPress={() => addReviewPhrase({ ...coursePractice.phrases[0], topic })} style={{ minHeight: 44, justifyContent: 'center' }}><Text style={{ color: colors.mint }}>Добавить эту фразу в повторение</Text></Pressable>}
+          </View>}
         </ToolSheet>}
       </View>
 
       {!keyboardVisible && !!courseTutorContext(coursePractice, level, topic) && <View style={styles.courseGoal}>
-        <Pressable accessibilityRole="button" accessibilityLabel={courseGoalOpen ? 'Свернуть цель урока' : 'Раскрыть цель урока'} accessibilityState={{ expanded: courseGoalOpen }} onPress={() => setCourseGoalOpen(open => !open)} style={styles.courseGoalToggle}>
+        <Pressable accessibilityRole="button" accessibilityLabel="Раскрыть цель урока" accessibilityState={{ expanded: toolsPanel === 'goal' }}
+          onPress={() => setToolsPanel('goal')} style={styles.courseGoalToggle}>
           <Ionicons name="flag-outline" size={17} color={colors.mint} />
-          <Text style={styles.courseGoalTitle} numberOfLines={1}>Цель: {coursePractice.goal || topic}</Text>
-          <Ionicons name={courseGoalOpen ? 'chevron-up' : 'chevron-down'} size={18} color={colors.textMuted} />
+          <Text style={styles.courseGoalTitle} numberOfLines={1}>Цель урока · {coursePractice.goal || topic}</Text>
+          <Ionicons name="chevron-forward" size={18} color={colors.textMuted} />
         </Pressable>
-        {courseGoalOpen && <ScrollView style={{ maxHeight: 190, flexGrow: 0 }} contentContainerStyle={styles.courseGoalDetails}>
-          <Text style={styles.courseGoalTitle}>{coursePractice.goal || topic}</Text>
-          <Text style={{ color: colors.textMuted, lineHeight: 21 }}>Помощь открывается по шагам; разговор не засчитывает прохождение курса.</Text>
-          {dialogueTurns >= 2 && <Pressable onPress={() => setGoalSummaryOpen(value => !value)} style={{ minHeight: 44, justifyContent: 'center' }}><Text style={{ color: colors.mint }}>{goalSummaryOpen ? 'Свернуть итог по цели' : 'Посмотреть итог по цели'}</Text></Pressable>}
-          {dialogueTurns >= 2 && goalSummaryOpen && <>
-            <Text style={{ color: colors.text, fontWeight: '700' }}>Что получилось применить</Text>
-            {dialogueEvidence.map(item => <Text key={item.prompt} style={{ color: item.matched ? colors.mint : colors.textMuted, lineHeight: 22 }}>{item.matched ? '✓ Есть совпадение с образцом' : '○ Пока нет совпадения с образцом'}: {item.prompt}</Text>)}
-            <Text style={{ color: colors.textMuted, fontSize: 12 }}>Проверяются только подготовленные формулировки в твоих репликах. Другой правильный ответ может не совпасть; это не оценка качества всего диалога.</Text>
-            <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: !!coursePractice.goalReached }} onPress={() => setCoursePractice(value => ({ ...value, goalReached: !value.goalReached }))} style={{ minHeight: 44, justifyContent: 'center' }}><Text style={{ color: colors.mint }}>{coursePractice.goalReached ? '✓ По моей оценке, цель разговора достигнута' : 'Отметить: я смог добиться цели разговора'}</Text></Pressable>
-            {!!coursePractice.phrases?.length && <Text style={{ color: colors.text, lineHeight: 23 }}>Полезные выражения: {coursePractice.phrases.map(item => item.english).join(' · ')}</Text>}
-          </>}
-          <Pressable onPress={() => setLessonHelp(value => Math.min(3, value + 1))} style={{ minHeight: 44, justifyContent: 'center' }}><Text style={{ color: colors.purple, fontWeight: '700' }}>{lessonHelp === 0 ? 'Нужен намёк' : lessonHelp === 1 ? 'Покажи начало фразы' : 'Покажи пример'}</Text></Pressable>
-          {lessonHelp > 0 && <Text style={{ color: colors.text, lineHeight: 23 }}>{lessonHelp === 1 ? 'Ответь на один вопрос собеседника. Используй выражения изученной темы.' : lessonHelp === 2 ? `${coursePractice.phrases?.[0]?.english?.split(' ').slice(0, 3).join(' ') || 'Попробуй короткую фразу'}…` : coursePractice.phrases?.[0]?.english || 'Открой примеры в учебной теме.'}</Text>}
-          {lessonHelp >= 3 && !!coursePractice.phrases?.[0] && <Pressable onPress={() => addReviewPhrase({ ...coursePractice.phrases[0], topic })} style={{ minHeight: 44, justifyContent: 'center' }}><Text style={{ color: colors.mint }}>Добавить эту фразу в повторение</Text></Pressable>}
-        </ScrollView>}
       </View>}
 
       {!modelReady && !error ? (
@@ -1570,7 +1571,7 @@ const styles = createThemedStyles(() => ({
   courseGoal: { backgroundColor: colors.card, borderBottomWidth: 1, borderColor: colors.border },
   courseGoalToggle: { minHeight: 44, paddingHorizontal: 16, flexDirection: 'row', alignItems: 'center', gap: 8 },
   courseGoalTitle: { flexShrink: 1, flexGrow: 1, color: colors.mint, fontSize: 13, fontWeight: '800' },
-  courseGoalDetails: { paddingHorizontal: 16, paddingBottom: 10, gap: 8 },
+  courseGoalDetails: { paddingBottom: 10, gap: 8 },
   loadingModel: { flex: 1, alignItems: "center", justifyContent: "center", paddingHorizontal: 36, gap: 12 },
   modelLoadingTitle: { color: colors.text, fontSize: 18, fontWeight: "900" },
   messages: { flex: 1 },

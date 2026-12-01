@@ -432,7 +432,7 @@ export function AdminScreen({ onClose, initialRoute }) {
   });
   if (route?.type === 'studyEvents' && (access.isAdmin || access.staffOffline)) return <AccessLayout title="Общие события" scrollRef={eventsScroll}
     onClose={initialRoute || !access.isAdmin ? onClose : () => setRoute(null)}>
-    <StudyEventsAdmin localOnly={!access.isAdmin} onOpenEditor={() => eventsScroll.current?.scrollTo?.({ y: 0, animated: true })} />
+    <StudyEventsAdmin localOnly={!access.isAdmin} onOpenEditor={(y = 0) => eventsScroll.current?.scrollTo?.({ y, animated: true })} />
   </AccessLayout>;
   if (!access.isAdmin) return <AccessLayout title="Админ-панель" onClose={onClose}><Text style={s.muted}>Требуются права администратора.</Text></AccessLayout>;
   if (route?.type === 'studyGroups') return <AccessLayout title="Учебные группы" onClose={() => setRoute(null)}>
