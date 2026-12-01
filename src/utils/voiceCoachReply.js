@@ -18,11 +18,20 @@ export function parseVoiceCoachReply(output, mode) {
   const [spoken, note] = String(output || '').trim().split(/\n+\s*РУССКИЙ КОММЕНТАРИЙ\s*:/i, 2);
   const text = spoken.trim();
   if (!/[a-z]/i.test(text) || /\p{Script=Cyrillic}|\x60{3}|<\|/u.test(text)) return null;
-  const comment = note?.trim();
+  const [comment, example] = (note || '').split(/\n+\s*АНГЛИЙСКИЙ ПРИМЕР\s*:/i, 2).map(value => value.trim());
+  const hasComment = mode !== 'english' && comment && /[а-яё]/i.test(comment) && comment.length <= 220 && !/\n|```|<\|/.test(comment);
+  const hasExample = hasComment && example && /[a-z]/i.test(example) && example.length <= 130 && !/[а-яё\n]|```|<\|/i.test(example);
   return {
     text,
-    ...(mode !== 'english' && comment && /[а-яё]/i.test(comment) && comment.length <= 220 && !/\n/.test(comment) ? { comment } : {}),
+    ...(hasComment && { comment }),
+    ...(hasExample && { example }),
   };
+}
+
+export function asksForVoiceExplanation(text) {
+  const line = String(text || '').trim();
+  return /^(?:please\s+)?(?:(?:can|could|would)\s+you\s+)?(?:help\s+me|explain(?:\s+.{1,100})?\s+in\s+russian|what\s+does\s+.+\s+mean|how\s+do\s+i\s+say\s+.+|why\s+do\s+we\s+say\s+.+)(?:[ ,]+please)?[?.!\s]*$/i.test(line)
+    || /^(?:объясни|поясни|переведи)(?:\s+.*)?$/i.test(line);
 }
 
 export function firstSpokenSentence(output) {

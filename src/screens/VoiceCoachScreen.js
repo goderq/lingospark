@@ -223,9 +223,11 @@ export default function VoiceCoachScreen({ model, onClose }) {
     transcribing: `Whisper распознаёт${speechModel ? ` · ${speechModel.title}` : ""}…`,
     thinking: "Lingo думает на iPhone…",
     speaking: "Lingo отвечает",
+    explaining: "Lingo помогает с фразой",
   }[status];
 
-  const busyReply = status === "thinking" || status === "speaking";
+  const busyReply = ['thinking', 'speaking', 'explaining'].includes(status);
+  const canAsk = !busyReply && status !== 'transcribing' && status !== 'paused';
   const micLabel = busyReply ? "Перебить" : status === "listening" ? "Закончить реплику" : status === "paused" ? "Продолжить разговор" : "Включить микрофон";
   return (
     <View style={s.container}>
@@ -267,12 +269,17 @@ export default function VoiceCoachScreen({ model, onClose }) {
         {messages.slice(-6).map((message) => (
           <View key={message.id} style={[s.subtitleBubble, message.role === "user" ? s.userSubtitle : s.aiSubtitle]}>
             <Text style={s.subtitleSpeaker}>{message.role === "user" ? "YOU" : "LINGO"}</Text>
-            <Text style={s.subtitleText}>{message.content}</Text>
+            {!!message.content && <Text style={s.subtitleText}>{message.content}</Text>}
             {!!message.comment && <Text style={s.hintText}>{message.comment}</Text>}
-            {message.role === 'assistant' && <Pressable accessibilityRole="button" onPress={() => call.replay(message.content)}
-              disabled={busyReply || status === 'transcribing' || status === 'paused'} style={s.replay}>
-              <Ionicons name="volume-medium" size={17} color={colors.purple} /><Text style={s.replayText}>Повторить</Text>
-            </Pressable>}
+            {!!message.example && <Text style={s.subtitleText}>{message.example}</Text>}
+            {message.role === 'assistant' && !!message.content && <View style={s.subtitleActions}>
+              <Pressable accessibilityRole="button" disabled={!canAsk} onPress={() => call.replay(message.content)} style={s.replay}>
+                <Ionicons name="volume-medium" size={17} color={colors.purple} /><Text style={s.replayText}>Повторить</Text>
+              </Pressable>
+              {mode === 'guided' && <Pressable accessibilityRole="button" disabled={!canAsk} onPress={() => call.explain(message.content)} style={s.replay}>
+                <Ionicons name="help-circle-outline" size={17} color={colors.purple} /><Text style={s.replayText}>Объясни по-русски</Text>
+              </Pressable>}
+            </View>}
           </View>
         ))}
         {!!liveReply && <View style={[s.subtitleBubble, s.aiSubtitle]}>
@@ -299,10 +306,10 @@ export default function VoiceCoachScreen({ model, onClose }) {
         <Pressable accessibilityRole="button" accessibilityLabel={micLabel}
           disabled={status === "loading" || status === "transcribing"}
           onPress={call.microphone}
-          style={[s.micOrb, status === "listening" && s.micListening, (status === "thinking" || status === "speaking") && s.micBusy]}
+          style={[s.micOrb, status === "listening" && s.micListening, busyReply && s.micBusy]}
         >
           {status === "thinking" || status === "transcribing" ? <ActivityIndicator size="large" color={colors.text} /> : (
-            <Ionicons name={status === "listening" ? "stop" : status === "speaking" ? "hand-left" : "mic"} size={42} color={colors.text} />
+            <Ionicons name={status === "listening" ? "stop" : busyReply ? "hand-left" : "mic"} size={42} color={colors.text} />
           )}
         </Pressable>
         {busyReply && <Text style={s.statusText}>{status === 'speaking' && engine === 'system' && autoContinue ? 'Скажи «Wait» или нажми, чтобы перебить' : 'Перебить'}</Text>}
@@ -360,9 +367,9 @@ function VoiceSetup(props) {
           ))}
         </View>
 
-        {!autoContinue && <><Text style={s.section}>РЕЖИМ ПРЕПОДАВАТЕЛЯ</Text>
-        <OptionRow options={[["guided", "С объяснениями", "English + короткий разбор"], ["english", "Только English", "Полное погружение"]]} value={mode} onChange={setMode} />
-        <OptionRow options={[["gentle", "Мягко", "Только важные ошибки"], ["strict", "Строго", "Исправлять всё заметное"]]} value={strictness} onChange={setStrictness} /></>}
+        <Text style={s.section}>РЕЖИМ ПРЕПОДАВАТЕЛЯ</Text>
+        <OptionRow options={[["guided", "Обучение на русском", "Диалог на английском, пояснения голосом на русском"], ["english", "Только English", "Полное погружение"]]} value={mode} onChange={setMode} />
+        {mode === 'guided' && <OptionRow options={[["gentle", "Мягко", "Только важные ошибки"], ["strict", "Строго", "Одно исправление за реплику"]]} value={strictness} onChange={setStrictness} />}
         <OptionRow options={[["short", "Коротко", "До двух предложений"], ["normal", "Обычно", "До пяти предложений"]]} value={responseLength} onChange={setResponseLength} />
 
         <Text style={s.section}>ГОЛОС И АВТОМАТИКА</Text>
@@ -370,7 +377,7 @@ function VoiceSetup(props) {
         <Pressable accessibilityRole="switch" accessibilityState={{ checked: autoContinue }} onPress={() => setAutoContinue(!autoContinue)} style={s.toggleRow}>
           <View style={{ flex: 1 }}>
             <Text style={s.optionTitle}>Автодиалог</Text>
-            <Text style={s.optionText}>ИИ отвечает после паузы и снова включает микрофон. Разбор после звонка.</Text>
+            <Text style={s.optionText}>ИИ отвечает после паузы и снова включает микрофон.</Text>
           </View>
           <View style={[s.toggle, autoContinue && s.toggleOn]}><View style={[s.toggleKnob, autoContinue && s.toggleKnobOn]} /></View>
         </Pressable>
@@ -514,6 +521,7 @@ const s = createThemedStyles(() => ({
   subtitleSpeaker: { color: colors.textMuted, fontSize: 8, fontWeight: "900", letterSpacing: 1.2, marginBottom: 6 },
   subtitleText: { color: colors.text, fontSize: 15, lineHeight: 21 },
   replay: { flexDirection: "row", gap: 5, alignItems: "center", marginTop: 9 },
+  subtitleActions: { flexDirection: 'row', flexWrap: 'wrap', columnGap: 14 },
   replayText: { color: colors.purple, fontSize: 10, fontWeight: "800" },
   voiceControls: { paddingHorizontal: 16, paddingTop: 10, paddingBottom: 16, alignItems: "center", borderTopWidth: 1, borderColor: colors.border },
   hintCard: { width: "100%", minHeight: 51, borderRadius: 15, backgroundColor: "rgba(255,159,67,.09)", padding: 11, flexDirection: "row", alignItems: "center", gap: 8 },

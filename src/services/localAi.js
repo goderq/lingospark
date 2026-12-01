@@ -1,4 +1,4 @@
-import { doctorOpeningClarification, firstSpokenSentence, parseVoiceCoachReply, repeatsVoiceQuestion } from '../utils/voiceCoachReply';
+import { asksForVoiceExplanation, doctorOpeningClarification, firstSpokenSentence, parseVoiceCoachReply, repeatsVoiceQuestion } from '../utils/voiceCoachReply';
 import { notifyModelReady } from './learningNotifications';
 import { withNativeResource, registerResource, releaseNativeResource } from './nativeResources';
 import { budgetMessages, recentTranscript } from '../utils/contextBudget';
@@ -8,6 +8,7 @@ import { assertTutorReplyNotAborted, generateTutorReply, openingQuestionForGreet
 import { AI_MODELS, isLightModel } from '../data/aiModels';
 import { modelCompletionOptions, modelSizeProblem } from '../utils/aiModelRuntime';
 import { parseEventAiOutput } from '../utils/studyEventAi';
+import { tutorPracticeFor } from '../utils/tutorPractice';
 export { AI_MODELS } from '../data/aiModels';
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as FileSystem from "expo-file-system/legacy";
@@ -992,25 +993,29 @@ async function completeVoiceCoachMessageUnsafe({
   messages,
   onToken,
   onSentence,
-  deferCorrections,
+  explanationTarget,
   signal,
 }) {
   assertTutorReplyNotAborted(signal);
   const llama = await loadModelUnsafe(model);
   assertTutorReplyNotAborted(signal);
-  const dialogue = messages.filter(item => (item.role === 'user' || item.role === 'assistant') && item.kind !== 'command');
+  const dialogue = messages.filter(item => (item.role === 'user' || item.role === 'assistant') && item.kind !== 'command' && item.content?.trim());
   const split = Math.max(0, dialogue.length - 8);
   const recent = dialogue.slice(split);
   const history = recent.map(({ role, content }) => ({ role, content }));
   const memory = voiceCallMemory(dialogue.slice(0, split), recent);
-  const repeated = text => repeatsVoiceQuestion(text, dialogue);
-  const spokenMode = deferCorrections ? 'english' : mode;
-  const languageRule = spokenMode === "english"
+  const guided = mode !== 'english';
+  const latest = dialogue.at(-1);
+  const teaching = guided && (Boolean(explanationTarget) || (latest?.role === 'user' && asksForVoiceExplanation(latest.content)));
+  const repeated = text => !teaching && repeatsVoiceQuestion(text, dialogue);
+  if (guided && explanationTarget) history.push({ role: 'user', content: `Explain this English line in Russian: ${JSON.stringify(explanationTarget.slice(0, 380))}` });
+  const practice = guided && !teaching && latest?.role === 'user' ? tutorPracticeFor(latest.content) : null;
+  const languageRule = !guided
     ? "Use English only."
-    : "Use English for every line of dialogue. If a correction would help, add one brief Russian note on a new line starting exactly with РУССКИЙ КОММЕНТАРИЙ:. Skip the note if there is nothing to correct.";
-  const correctionRule = deferCorrections ? 'Keep the call flowing. Save any corrections for the recap.' : strictness === "strict"
-    ? "Briefly correct clear grammar or word-choice mistakes without leaving the scene."
-    : "Only correct mistakes that make the learner difficult to understand.";
+    : 'Write the dialogue in English. For an explanation, add a new line starting exactly with РУССКИЙ КОММЕНТАРИЙ: followed by one brief Russian explanation, up to 220 characters. On a separate line АНГЛИЙСКИЙ ПРИМЕР: give one short English phrase to repeat. Put the English example on its own line so it is read in English.';
+  const correctionRule = teaching ? 'The learner asked for help. A Russian explanation is required. Explain the relevant meaning or rule in simple Russian, give a usable English phrase, and invite the learner to try it.'
+    : strictness === 'strict' ? 'Correct one clear error at a time. In the Russian note explain why the English form changes and invite the learner to try the example.'
+      : 'When an error changes meaning or provides a clear learning opportunity, explain one point in Russian and invite the learner to try the English example. Skip the note for ordinary correct replies.';
   const lengthRule = responseLength === "short"
     ? "Use at most two short sentences and one question."
     : "Use up to five short sentences and end with one natural question.";
@@ -1019,14 +1024,14 @@ async function completeVoiceCoachMessageUnsafe({
     scenario.id === 'free' ? 'Follow the topic the learner chooses and let them change it. Respond to one concrete detail and ask a natural follow-up.'
       : "Stay in character and respond to what the learner actually said. For a brief apology or clarification request, rephrase your last question without assuming an answer.",
     scenario.id === 'free' && openConversationTone,
-    "Output dialogue only. No speaker labels, markdown or stage directions. Never ask for real personal or payment information.",
+    "Start with the English dialogue. No speaker labels, markdown or stage directions. Never ask for real personal or payment information.",
     'Build on details already shared and ask a new question.',
     memory, continuityGuidance(dialogue), dialogueGuidance(recent),
-    languageRule, correctionRule, lengthRule,
+    languageRule, guided && correctionRule, lengthRule,
   ].filter(Boolean).join("\n");
   let draftText = '', first = null, checkedFirst = false;
   const stream = event => {
-    if (!onSentence || checkedFirst || signal?.aborted || !event?.token) return;
+    if (teaching || !onSentence || checkedFirst || signal?.aborted || !event?.token) return;
     draftText += event.token;
     const sentence = firstSpokenSentence(draftText);
     if (!sentence) return;
@@ -1034,8 +1039,8 @@ async function completeVoiceCoachMessageUnsafe({
     if (!repeated(sentence)) { first = sentence; onSentence(first); }
   };
   const generate = retry => completeWithGuard(llama, {
-    messages: [{ role: "system", content: retry ? system + "\nTry again. Ask a different follow-up, or build on a detail the learner already shared. Use English only and leave out any Russian note." : system }, ...history],
-    n_predict: responseLength === "short" ? 90 : 170,
+    messages: [{ role: "system", content: retry ? `${system}\nTry again. Use the exact language and labels above. ${teaching ? 'Include the Russian explanation and English example.' : 'Ask a different follow-up or build on a detail already shared.'}` : system }, ...history],
+    n_predict: guided ? (responseLength === 'short' ? 205 : 280) : responseLength === 'short' ? 90 : 170,
     temperature: retry ? 0.25 : 0.58,
     top_k: 40,
     top_p: 0.9,
@@ -1046,19 +1051,21 @@ async function completeVoiceCoachMessageUnsafe({
   try {
     const draft = await generate(false);
     assertTutorReplyNotAborted(signal);
-    let result = parseVoiceCoachReply(draft?.text, spokenMode);
+    let result = parseVoiceCoachReply(draft?.text, mode);
     const repeatedDraft = result && repeated(result.text);
     if (repeatedDraft) result = null;
     if (!result && first) result = { text: first };
-    if (!result) {
+    if (!result || (teaching && !result.comment)) {
       draftText = '';
       checkedFirst = false;
       const retry = await generate(true);
       assertTutorReplyNotAborted(signal);
-      result = parseVoiceCoachReply(retry?.text, spokenMode);
+      result = parseVoiceCoachReply(retry?.text, mode);
       if (!result || repeated(result.text)) result = first && { text: first };
     }
     result ||= { text: repeatedDraft ? 'Tell me a little more about what you just mentioned.' : 'Could you say a little more, please?' };
+    if (!result.comment && practice) result = { ...result, comment: `${practice.explanation} Попробуй сказать эту фразу.`, example: practice.exercise.answer };
+    if (teaching && !result.comment) result = { text: 'Which word or phrase should we practise?', comment: 'Назови слово или фразу, которую хочешь разобрать.' };
     onToken?.(result.text);
     return result;
   } finally { signal?.removeEventListener('abort', stop); }

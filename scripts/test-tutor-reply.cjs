@@ -274,7 +274,7 @@ async function main() {
   const stoppedVoice = new AbortController();
   stoppedVoice.abort();
   await assert.rejects(ai.completeVoiceCoachMessage({ ...firstDoctorTurn, signal: stoppedVoice.signal }), { name: 'AbortError' });
-  const free = { ...doctorArgs, scenario: { id: 'free', role: 'a conversation partner', context: 'Open conversation' }, deferCorrections: true };
+  const free = { ...doctorArgs, scenario: { id: 'free', role: 'a conversation partner', context: 'Open conversation' } };
   const early = [];
   outputs.push('Sure, we can change the subject. What do you think about local politics?');
   assert.deepEqual(await ai.completeVoiceCoachMessage({ ...free, onSentence: text => early.push(text) }), {
@@ -326,6 +326,22 @@ async function main() {
   outputs.push('What do you like to do in your free time?');
   await ai.completeVoiceCoachMessage({ ...free, messages: [{ role: 'user', content: 'Let’s start a new chat.' }] });
   assert.doesNotMatch(nativeCalls.at(-1).messages[0].content, /Earlier learner answers|Alex|comedies/);
+  const learnerQuestion = [{ role: 'user', content: 'Did you went to the station yesterday?' }];
+  outputs.push('Yes, I went there in the morning.');
+  const explained = await ai.completeVoiceCoachMessage({ ...free, messages: learnerQuestion });
+  assert.match(explained.comment, /начальная форма/);
+  assert.match(explained.example, /^Did you buy/);
+  const example = 'Could I have a cup of tea, please?';
+  const explanation = 'Это вежливая просьба, которую можно использовать в кафе. Попробуй повторить.';
+  const modelLesson = `Would you like to try it?\nРУССКИЙ КОММЕНТАРИЙ: ${explanation}\nАНГЛИЙСКИЙ ПРИМЕР: ${example}`;
+  const spokenHelp = [];
+  outputs.push('What would you like?', modelLesson);
+  assert.deepEqual(await ai.completeVoiceCoachMessage({ ...free, messages: [{ role: 'user', content: 'How do I say that in English?' }],
+    onSentence: sentence => spokenHelp.push(sentence) }), { text: 'Would you like to try it?', comment: explanation, example });
+  assert.deepEqual(spokenHelp, []);
+  assert.match(nativeCalls.at(-1).messages[0].content, /A Russian explanation is required/);
+  outputs.push(modelLesson);
+  assert.deepEqual(await ai.completeVoiceCoachMessage({ ...free, mode: 'english', messages: learnerQuestion }), { text: 'Would you like to try it?' });
   const { interviewContext, interviewProgress } = load(path.join(__dirname, '../src/utils/interview'));
   const interviewMessages = [{ role: 'user', id: 'candidate-1', content: 'I have experience in customer service.', interviewStepId: 'intro' }];
   const scenarioContext = interviewContext(interviewProgress([]), interviewProgress(interviewMessages));
