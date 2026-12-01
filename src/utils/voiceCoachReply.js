@@ -15,7 +15,7 @@ export function doctorOpeningClarification(scenario, messages) {
 }
 
 export function parseVoiceCoachReply(output, mode) {
-  const [spoken, note] = String(output || '').trim().split(/\n+\s*РУССКИЙ КОММЕНТАРИЙ\s*:/i, 2);
+  const [spoken, note] = String(output || '').trim().split(/\n+\s*РУССК(?:АЯ РЕПЛИКА|ИЙ КОММЕНТАРИЙ)\s*:/i, 2);
   const text = spoken.trim();
   if (!/[a-z]/i.test(text) || /\p{Script=Cyrillic}|\x60{3}|<\|/u.test(text)) return null;
   const [comment, example] = (note || '').split(/\n+\s*АНГЛИЙСКИЙ ПРИМЕР\s*:/i, 2).map(value => value.trim());
@@ -28,11 +28,24 @@ export function parseVoiceCoachReply(output, mode) {
   };
 }
 
+const russianBridges = [
+  'Попробуй ответить на английском одним коротким предложением.',
+  'Можно ответить своими словами. Добавь одну деталь, если получится.',
+  'Если трудно подобрать слово, скажи ту же мысль проще.',
+];
+
+export function voiceRussianBridge(messages) {
+  const used = messages.filter(message => message.role === 'assistant' && message.comment).slice(-2).map(message => message.comment);
+  return russianBridges.find(phrase => !used.includes(phrase)) || russianBridges[0];
+}
+
 export function asksForVoiceExplanation(text) {
   const line = String(text || '').trim();
   return /^(?:please\s+)?(?:(?:can|could|would)\s+you\s+)?(?:help\s+me|explain(?:\s+.{1,100})?\s+in\s+russian|what\s+does\s+.+\s+mean|how\s+do\s+i\s+say\s+.+|why\s+do\s+we\s+say\s+.+)(?:[ ,]+please)?[?.!\s]*$/i.test(line)
     || /^(?:объясни|поясни|переведи)(?:\s+.*)?$/i.test(line);
 }
+
+export const isVoiceSupportTurn = text => isClarification(text) || asksForVoiceExplanation(text) || /[а-яё]/i.test(text || '');
 
 export function firstSpokenSentence(output) {
   const text = output.trimStart();

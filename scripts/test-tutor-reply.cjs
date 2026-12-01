@@ -257,7 +257,7 @@ async function main() {
   assert.equal(isVoicePracticeTurn('Sorry'), false);
   assert.equal(isVoicePracticeTurn("Sorry, I've had a headache since yesterday."), true);
   const beforeApology = nativeCalls.length;
-  assert.deepEqual(await ai.completeVoiceCoachMessage(firstDoctorTurn), { text: 'No problem. How are you feeling today?' });
+  assert.deepEqual(await ai.completeVoiceCoachMessage(firstDoctorTurn), { text: 'No problem. How are you feeling today?', comment: 'Всё в порядке. Расскажи, что тебя беспокоит.' });
   assert.equal(nativeCalls.length, beforeApology);
   const doctorArgs = { ...firstDoctorTurn, messages: [firstDoctorTurn.messages[0], { role: 'user', content: 'My head hurt.' }] };
   const wrongVoiceReply = 'Врач: О, у вас разные симптомы? А как они начались?';
@@ -270,15 +270,17 @@ async function main() {
   outputs.push(doctorReply + '\nРУССКИЙ КОММЕНТАРИЙ: ' + note);
   assert.deepEqual(await ai.completeVoiceCoachMessage({ ...doctorArgs, mode: 'english' }), { text: doctorReply });
   outputs.push(wrongVoiceReply, wrongVoiceReply);
-  assert.deepEqual(await ai.completeVoiceCoachMessage(doctorArgs), { text: 'Could you say a little more, please?' });
+  assert.deepEqual(await ai.completeVoiceCoachMessage({ ...doctorArgs, mode: 'english' }), { text: 'Could you say a little more, please?' });
   const stoppedVoice = new AbortController();
   stoppedVoice.abort();
   await assert.rejects(ai.completeVoiceCoachMessage({ ...firstDoctorTurn, signal: stoppedVoice.signal }), { name: 'AbortError' });
   const free = { ...doctorArgs, scenario: { id: 'free', role: 'a conversation partner', context: 'Open conversation' } };
   const early = [];
-  outputs.push('Sure, we can change the subject. What do you think about local politics?');
+  const bridge = 'Конечно, давай про политику. Расскажи, что тебя в ней интересует.';
+  outputs.push(`Sure, we can change the subject. What do you think about local politics?\nРУССКАЯ РЕПЛИКА: ${bridge}`);
   assert.deepEqual(await ai.completeVoiceCoachMessage({ ...free, onSentence: text => early.push(text) }), {
     text: 'Sure, we can change the subject. What do you think about local politics?',
+    comment: bridge,
   });
   assert.deepEqual(early, ['Sure, we can change the subject.']);
   assert.match(nativeCalls.at(-1).messages[0].content, /let them change it/);
@@ -333,13 +335,21 @@ async function main() {
   assert.match(explained.example, /^Did you buy/);
   const example = 'Could I have a cup of tea, please?';
   const explanation = 'Это вежливая просьба, которую можно использовать в кафе. Попробуй повторить.';
-  const modelLesson = `Would you like to try it?\nРУССКИЙ КОММЕНТАРИЙ: ${explanation}\nАНГЛИЙСКИЙ ПРИМЕР: ${example}`;
+  const modelLesson = `Would you like to try it?\nРУССКАЯ РЕПЛИКА: ${explanation}\nАНГЛИЙСКИЙ ПРИМЕР: ${example}`;
   const spokenHelp = [];
   outputs.push('What would you like?', modelLesson);
   assert.deepEqual(await ai.completeVoiceCoachMessage({ ...free, messages: [{ role: 'user', content: 'How do I say that in English?' }],
     onSentence: sentence => spokenHelp.push(sentence) }), { text: 'Would you like to try it?', comment: explanation, example });
   assert.deepEqual(spokenHelp, []);
-  assert.match(nativeCalls.at(-1).messages[0].content, /A Russian explanation is required/);
+  assert.match(nativeCalls.at(-1).messages[0].content, /The learner needs Russian support/);
+  outputs.push('Do you go to the cinema on weekends?');
+  assert.match((await ai.completeVoiceCoachMessage({ ...free, messages: [{ role: 'user', content: 'I love comedies.' }] })).comment, /по-английски|на английском/);
+  const russianSupport = 'Я спрашиваю, когда ты обычно ходишь в кино.';
+  outputs.push(`When do you usually go to the cinema?\nРУССКАЯ РЕПЛИКА: ${russianSupport}`);
+  assert.equal((await ai.completeVoiceCoachMessage({ ...free, messages: [
+    { role: 'assistant', content: 'Do you go to the cinema on weekends?', comment: bridge }, { role: 'user', content: 'What?' },
+  ] })).comment, russianSupport);
+  assert.ok(nativeCalls.at(-1).messages.some(message => message.content.includes(bridge)), 'recent Russian turns are part of guided conversation history');
   outputs.push(modelLesson);
   assert.deepEqual(await ai.completeVoiceCoachMessage({ ...free, mode: 'english', messages: learnerQuestion }), { text: 'Would you like to try it?' });
   const { interviewContext, interviewProgress } = load(path.join(__dirname, '../src/utils/interview'));

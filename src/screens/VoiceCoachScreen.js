@@ -272,14 +272,9 @@ export default function VoiceCoachScreen({ model, onClose }) {
             {!!message.content && <Text style={s.subtitleText}>{message.content}</Text>}
             {!!message.comment && <Text style={s.hintText}>{message.comment}</Text>}
             {!!message.example && <Text style={s.subtitleText}>{message.example}</Text>}
-            {message.role === 'assistant' && !!message.content && <View style={s.subtitleActions}>
-              <Pressable accessibilityRole="button" disabled={!canAsk} onPress={() => call.replay(message.content)} style={s.replay}>
-                <Ionicons name="volume-medium" size={17} color={colors.purple} /><Text style={s.replayText}>Повторить</Text>
-              </Pressable>
-              {mode === 'guided' && <Pressable accessibilityRole="button" disabled={!canAsk} onPress={() => call.explain(message.content)} style={s.replay}>
-                <Ionicons name="help-circle-outline" size={17} color={colors.purple} /><Text style={s.replayText}>Объясни по-русски</Text>
-              </Pressable>}
-            </View>}
+            {message.role === 'assistant' && !!message.content && <Pressable accessibilityRole="button" disabled={!canAsk} onPress={() => call.replay(message.content)} style={s.replay}>
+              <Ionicons name="volume-medium" size={17} color={colors.purple} /><Text style={s.replayText}>Повторить</Text>
+            </Pressable>}
           </View>
         ))}
         {!!liveReply && <View style={[s.subtitleBubble, s.aiSubtitle]}>
@@ -368,7 +363,7 @@ function VoiceSetup(props) {
         </View>
 
         <Text style={s.section}>РЕЖИМ ПРЕПОДАВАТЕЛЯ</Text>
-        <OptionRow options={[["guided", "Обучение на русском", "Диалог на английском, пояснения голосом на русском"], ["english", "Только English", "Полное погружение"]]} value={mode} onChange={setMode} />
+        <OptionRow options={[["guided", "Русский + English", "Lingo сам переключает языки во время разговора"], ["english", "Только English", "Полное погружение"]]} value={mode} onChange={setMode} />
         {mode === 'guided' && <OptionRow options={[["gentle", "Мягко", "Только важные ошибки"], ["strict", "Строго", "Одно исправление за реплику"]]} value={strictness} onChange={setStrictness} />}
         <OptionRow options={[["short", "Коротко", "До двух предложений"], ["normal", "Обычно", "До пяти предложений"]]} value={responseLength} onChange={setResponseLength} />
 
@@ -521,7 +516,6 @@ const s = createThemedStyles(() => ({
   subtitleSpeaker: { color: colors.textMuted, fontSize: 8, fontWeight: "900", letterSpacing: 1.2, marginBottom: 6 },
   subtitleText: { color: colors.text, fontSize: 15, lineHeight: 21 },
   replay: { flexDirection: "row", gap: 5, alignItems: "center", marginTop: 9 },
-  subtitleActions: { flexDirection: 'row', flexWrap: 'wrap', columnGap: 14 },
   replayText: { color: colors.purple, fontSize: 10, fontWeight: "800" },
   voiceControls: { paddingHorizontal: 16, paddingTop: 10, paddingBottom: 16, alignItems: "center", borderTopWidth: 1, borderColor: colors.border },
   hintCard: { width: "100%", minHeight: 51, borderRadius: 15, backgroundColor: "rgba(255,159,67,.09)", padding: 11, flexDirection: "row", alignItems: "center", gap: 8 },

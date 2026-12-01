@@ -1,4 +1,5 @@
-import { asksForVoiceExplanation, doctorOpeningClarification, firstSpokenSentence, parseVoiceCoachReply, repeatsVoiceQuestion } from '../utils/voiceCoachReply';
+import { doctorOpeningClarification, firstSpokenSentence, isVoiceSupportTurn, parseVoiceCoachReply, repeatsVoiceQuestion, voiceRussianBridge } from '../utils/voiceCoachReply';
+import { isClarification } from '../utils/tutorTurn';
 import { notifyModelReady } from './learningNotifications';
 import { withNativeResource, registerResource, releaseNativeResource } from './nativeResources';
 import { budgetMessages, recentTranscript } from '../utils/contextBudget';
@@ -993,7 +994,6 @@ async function completeVoiceCoachMessageUnsafe({
   messages,
   onToken,
   onSentence,
-  explanationTarget,
   signal,
 }) {
   assertTutorReplyNotAborted(signal);
@@ -1002,20 +1002,20 @@ async function completeVoiceCoachMessageUnsafe({
   const dialogue = messages.filter(item => (item.role === 'user' || item.role === 'assistant') && item.kind !== 'command' && item.content?.trim());
   const split = Math.max(0, dialogue.length - 8);
   const recent = dialogue.slice(split);
-  const history = recent.map(({ role, content }) => ({ role, content }));
-  const memory = voiceCallMemory(dialogue.slice(0, split), recent);
   const guided = mode !== 'english';
+  const history = recent.map(({ role, content }) => ({ role, content }));
+  const lastRussian = guided && recent.slice().reverse().find(item => item.role === 'assistant' && item.comment)?.comment;
+  const memory = voiceCallMemory(dialogue.slice(0, split), recent);
   const latest = dialogue.at(-1);
-  const teaching = guided && (Boolean(explanationTarget) || (latest?.role === 'user' && asksForVoiceExplanation(latest.content)));
+  const teaching = guided && latest?.role === 'user' && isVoiceSupportTurn(latest.content);
   const repeated = text => !teaching && repeatsVoiceQuestion(text, dialogue);
-  if (guided && explanationTarget) history.push({ role: 'user', content: `Explain this English line in Russian: ${JSON.stringify(explanationTarget.slice(0, 380))}` });
   const practice = guided && !teaching && latest?.role === 'user' ? tutorPracticeFor(latest.content) : null;
   const languageRule = !guided
     ? "Use English only."
-    : 'Write the dialogue in English. For an explanation, add a new line starting exactly with РУССКИЙ КОММЕНТАРИЙ: followed by one brief Russian explanation, up to 220 characters. On a separate line АНГЛИЙСКИЙ ПРИМЕР: give one short English phrase to repeat. Put the English example on its own line so it is read in English.';
-  const correctionRule = teaching ? 'The learner asked for help. A Russian explanation is required. Explain the relevant meaning or rule in simple Russian, give a usable English phrase, and invite the learner to try it.'
-    : strictness === 'strict' ? 'Correct one clear error at a time. In the Russian note explain why the English form changes and invite the learner to try the example.'
-      : 'When an error changes meaning or provides a clear learning opportunity, explain one point in Russian and invite the learner to try the English example. Skip the note for ordinary correct replies.';
+    : 'This is a bilingual call. First write one short English reply. On a new line beginning exactly РУССКАЯ РЕПЛИКА: write one natural Russian sentence, up to 220 characters. Respond to what the learner said, give a hint, or explain one useful point. Avoid repeating your English sentence word for word. For a phrase to practise, add АНГЛИЙСКИЙ ПРИМЕР: on its own line.';
+  const correctionRule = teaching ? 'The learner needs Russian support. Clarify the previous question, reply to what they said in Russian, or explain the relevant English rule. Then give a short English example or question to return to practice.'
+    : strictness === 'strict' ? 'When you spot a clear error, explain one correction in Russian and invite the learner to try the English example.'
+      : 'Focus on the conversation. Use Russian naturally, especially when a word, phrase, or correction could help.';
   const lengthRule = responseLength === "short"
     ? "Use at most two short sentences and one question."
     : "Use up to five short sentences and end with one natural question.";
@@ -1027,6 +1027,7 @@ async function completeVoiceCoachMessageUnsafe({
     "Start with the English dialogue. No speaker labels, markdown or stage directions. Never ask for real personal or payment information.",
     'Build on details already shared and ask a new question.',
     memory, continuityGuidance(dialogue), dialogueGuidance(recent),
+    lastRussian && `Your previous Russian words (for context): ${JSON.stringify(lastRussian.slice(0, 220))}.`,
     languageRule, guided && correctionRule, lengthRule,
   ].filter(Boolean).join("\n");
   let draftText = '', first = null, checkedFirst = false;
@@ -1056,16 +1057,23 @@ async function completeVoiceCoachMessageUnsafe({
     if (repeatedDraft) result = null;
     if (!result && first) result = { text: first };
     if (!result || (teaching && !result.comment)) {
+      const draftReply = result;
       draftText = '';
       checkedFirst = false;
       const retry = await generate(true);
       assertTutorReplyNotAborted(signal);
       result = parseVoiceCoachReply(retry?.text, mode);
       if (!result || repeated(result.text)) result = first && { text: first };
+      result ||= draftReply;
     }
     result ||= { text: repeatedDraft ? 'Tell me a little more about what you just mentioned.' : 'Could you say a little more, please?' };
     if (!result.comment && practice) result = { ...result, comment: `${practice.explanation} Попробуй сказать эту фразу.`, example: practice.exercise.answer };
-    if (teaching && !result.comment) result = { text: 'Which word or phrase should we practise?', comment: 'Назови слово или фразу, которую хочешь разобрать.' };
+    if (teaching && !result.comment) {
+      const previous = dialogue.slice(0, -1).reverse().find(item => item.role === 'assistant');
+      result = { ...result, comment: translateTutorOpening(previous?.content)
+        || (isClarification(latest.content) ? 'Сейчас задам вопрос проще.' : 'Скажи, какое слово или фразу нужно разобрать.') };
+    }
+    if (guided && !result.comment) result = { ...result, comment: voiceRussianBridge(messages) };
     onToken?.(result.text);
     return result;
   } finally { signal?.removeEventListener('abort', stop); }
@@ -1129,7 +1137,7 @@ export async function completeVoiceCoachMessage(args) {
   const clarification = doctorOpeningClarification(args.scenario, args.messages);
   if (clarification) {
     args.onToken?.(clarification);
-    return { text: clarification };
+    return { text: clarification, ...(args.mode !== 'english' && { comment: 'Всё в порядке. Расскажи, что тебя беспокоит.' }) };
   }
   return withNativeResource('llm', () => completeVoiceCoachMessageUnsafe(args));
 }

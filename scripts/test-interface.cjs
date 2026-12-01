@@ -671,6 +671,9 @@ async function main() {
   const spokenResult = (transcript, isFinal) => emit('recognition:result', { isFinal, results: [{ transcript }] });
   await showCall();
   await act(async () => { await namedButton('Начать разговор').props.onPress(); await flush(); });
+  assert.equal(audio().options.language, 'ru-RU');
+  assert.match(audio().text, /^Привет!/);
+  await act(async () => { audio().options.onStart(); audio().options.onDone(); await flush(); });
   assert.match(audio().text, /What would you like to talk about/);
   assert.equal(recognitionStarts.at(-1).iosCategory.mode, 'voiceChat');
   assert.equal(recognitionStarts.at(-1).requiresOnDeviceRecognition, true);
@@ -704,10 +707,11 @@ async function main() {
   assert.equal(audio().options.language, 'en-US');
   await act(async () => { audio().options.onStart(); audio().options.onDone(); await new Promise(resolve => setTimeout(resolve, 220)); });
   assert.equal(recognitionStarts.at(-1).continuous, false);
-  await act(async () => { namedButton('Объясни по-русски').props.onPress(); await flush(); });
+  assert.equal(namedButton('Объясни по-русски'), undefined);
+  await act(async () => { spokenResult('What?', true); emit('recognition:end'); await flush(); });
   const help = callRequests.at(-1);
-  assert.match(help.args.explanationTarget, /What would you like to talk about/);
-  assert.equal(help.args.messages.filter(message => message.role === 'user').length, 1);
+  assert.equal(help.args.messages.at(-1).content, 'What?');
+  assert.equal(help.args.messages.filter(message => message.role === 'user').length, 2);
   await act(async () => { help.resolve({ text: 'What sounds interesting?', comment: 'Эта фраза спрашивает, о чём ты хочешь поговорить.' }); await flush(); });
   assert.equal(audio().options.language, 'ru-RU');
   await act(async () => { audio().options.onStart(); audio().options.onDone(); await flush(); });
@@ -725,8 +729,10 @@ async function main() {
   voiceSpeechModel = { id: 'speech-light', title: 'Whisper Tiny' };
   await showCall();
   await act(async () => namedButton('Whisper').props.onPress());
+  await act(async () => namedButton('Только English').props.onPress());
   const nativeStartsBeforeWhisper = recognitionStarts.length;
   await act(async () => { await namedButton('Начать разговор').props.onPress(); await flush(); });
+  assert.equal(audio().options.language, 'en-US');
   assert.equal(recognitionStarts.length, nativeStartsBeforeWhisper);
   await act(async () => { audio().options.onStart(); audio().options.onDone(); await new Promise(resolve => setTimeout(resolve, 220)); });
   assert.equal(typeof voiceLevel, 'function');

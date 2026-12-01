@@ -7,7 +7,7 @@ import { cancelSpeechRecording, startSpeechRecording, stopSpeechRecording, trans
 import { now, recordTiming } from '../utils/performance';
 import { speak, stopSpeech } from '../utils/speech';
 import { createVoiceEndpoint, isVoiceInterruption } from '../utils/voiceCall';
-import { asksForVoiceExplanation } from '../utils/voiceCoachReply';
+import { isVoiceSupportTurn } from '../utils/voiceCoachReply';
 
 const listenOptions = {
   lang: 'en-US', interimResults: true, maxAlternatives: 1, requiresOnDeviceRecognition: true, addsPunctuation: true,
@@ -16,6 +16,7 @@ const listenOptions = {
 };
 const interruptCommand = /^(?:stop|wait|hold on|let me speak)[.!?,\s]*$/i;
 const dialoguePart = text => ({ text, language: 'en-US', kind: 'dialogue' });
+const russianPart = text => ({ text, language: 'ru-RU', kind: 'comment' });
 
 export default function useVoiceCall() {
   const [status, setStatus] = useState('ready');
@@ -178,21 +179,15 @@ export default function useVoiceCall() {
     }).then(played => { if (!played) failPlayback(); });
   }
 
-  async function processSpeech(call, text, at, explanationTarget) {
+  async function processSpeech(call, text, at) {
     if (!isCurrent(call) || call.turn) return;
     const turn = { controller: new AbortController(), queue: [], heard: '', at };
     call.turn = turn;
-    if (text) addMessage(call, 'user', text);
+    addMessage(call, 'user', text);
     changeStatus(call, 'thinking');
     let first = '';
     try {
-      if (call.recording) {
-        call.recording = false;
-        await cancelSpeechRecording();
-        if (!isCurrent(call) || call.turn !== turn) return;
-      }
       const result = await completeVoiceCoachMessage({ ...call.settings, messages: call.messages, signal: turn.controller.signal,
-        explanationTarget,
         onSentence: sentence => {
           if (!isCurrent(call) || call.turn !== turn) return;
           first = sentence;
@@ -202,9 +197,9 @@ export default function useVoiceCall() {
       });
       if (!isCurrent(call) || call.turn !== turn) return;
       const remainder = first && result.text.startsWith(first) ? result.text.slice(first.length).trim() : first ? '' : result.text;
-      const teaching = Boolean(explanationTarget) || asksForVoiceExplanation(text);
+      const teaching = isVoiceSupportTurn(text);
       const explanation = [];
-      if (result.comment) explanation.push({ text: result.comment, language: 'ru-RU', kind: 'comment' });
+      if (result.comment) explanation.push(russianPart(result.comment));
       if (result.example) explanation.push({ text: result.example, language: 'en-US', kind: 'example' });
       if (teaching) turn.queue.push(...explanation);
       if (remainder) turn.queue.push(dialoguePart(remainder));
@@ -352,6 +347,9 @@ export default function useVoiceCall() {
       setMessages([]);
       setEngine(chosen);
       const opening = { queue: [dialoguePart(settings.scenario.opening)], heard: '', done: true };
+      if (settings.mode !== 'english') opening.queue.unshift(russianPart(settings.scenario.id === 'free'
+        ? 'Привет! Давай поговорим. Будем практиковать английский, а я буду подсказывать по-русски.'
+        : 'Давай разыграем ситуацию. Я начну, а ты ответь по-английски. Если понадобится, я подскажу по-русски.'));
       call.turn = opening;
       playNext(call, opening);
       return true;
@@ -389,13 +387,5 @@ export default function useVoiceCall() {
     playNext(call, turn);
   }
 
-  function explain(text) {
-    const call = callRef.current;
-    if (!text?.trim() || !call || !isCurrent(call) || call.turn || call.transcription || call.settings.mode === 'english') return;
-    clearNext(call);
-    closeRecognition();
-    processSpeech(call, '', now(), text);
-  }
-
-  return { start, end, microphone, replay, explain, status, error, messages, liveReply, engine };
+  return { start, end, microphone, replay, status, error, messages, liveReply, engine };
 }
