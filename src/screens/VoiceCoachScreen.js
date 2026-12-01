@@ -23,7 +23,7 @@ import useVoiceCall from "../components/useVoiceCall";
 const LEVELS = ["A1", "A2", "B1", "B2", "C1"];
 
 const FREE_TALK = {
-  id: "free", title: "Свободный разговор", emoji: "🎙️", role: "a friendly English-speaking conversation partner",
+  id: "free", title: "Свободный разговор", emoji: "🎙️", role: "an English-speaking conversation partner",
   context: "This is an open conversation chosen by the learner.",
   opening: "Hi! What would you like to talk about today?",
   goals: [],

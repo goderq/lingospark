@@ -284,6 +284,23 @@ async function main() {
   assert.match(nativeCalls.at(-1).messages[0].content, /let them change it/);
   outputs.push('We can talk about it. Продолжим разговор.');
   assert.equal((await ai.completeVoiceCoachMessage({ ...free, onSentence() {} })).text, 'We can talk about it.');
+  const roughMessages = [{ role: 'user', content: 'Roast me for missing the bus twice.' }];
+  const roughReply = 'Damn, you are a stubborn idiot. Did the bus win both rounds?';
+  const roughVoice = [];
+  outputs.push(roughReply);
+  assert.equal((await ai.completeVoiceCoachMessage({ ...free, messages: roughMessages, onSentence: sentence => roughVoice.push(sentence) })).text, roughReply);
+  assert.deepEqual(roughVoice, ['Damn, you are a stubborn idiot.']);
+  assert.match(nativeCalls.at(-1).messages[0].content, /Swear or use blunt insults/);
+  const roughChat = { model: llama3b, level: 'A2', topic: 'Свободный разговор', messages: roughMessages };
+  outputs.push('Привет!', roughReply);
+  assert.equal((await ai.completeTutorMessage(roughChat)).text, roughReply);
+  for (const request of nativeCalls.slice(-2)) assert.match(request.messages[0].content, /Swear or use blunt insults/);
+  const rudeTranslation = 'Чёрт, ты упрямый идиот.';
+  outputs.push(rudeTranslation);
+  assert.equal((await ai.completeTutorMessage({ ...roughChat, messages: [
+    { role: 'user', kind: 'command', action: 'translate', content: roughVoice[0] },
+  ] })).text, rudeTranslation);
+  assert.match(nativeCalls.at(-1).messages[0].content, /Translate profanity and insults at the same strength/);
   const { interviewContext, interviewProgress } = load(path.join(__dirname, '../src/utils/interview'));
   const interviewMessages = [{ role: 'user', id: 'candidate-1', content: 'I have experience in customer service.', interviewStepId: 'intro' }];
   const scenarioContext = interviewContext(interviewProgress([]), interviewProgress(interviewMessages));
